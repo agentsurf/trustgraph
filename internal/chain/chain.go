@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/coverage"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/pack"
@@ -130,6 +131,9 @@ func Query(ctx context.Context, tx *db.Tx, tenant, start string, asOf time.Time)
 	sort.Slice(ids, func(i, j int) bool { return nodes[ids[i]].seq < nodes[ids[j]].seq })
 	sources := map[string]bool{}
 	var nodeList []any
+	var latest string
+	type reach struct{ event, system string }
+	var reaches []reach
 	for _, id := range ids {
 		v, err := contract.ParseJSON([]byte(nodes[id].body))
 		if err != nil {
@@ -171,6 +175,45 @@ func Query(ctx context.Context, tx *db.Tx, tenant, start string, asOf time.Time)
 		}
 		nodeList = append(nodeList, ev)
 		sources[nodes[id].src] = true
+		if at > latest {
+			latest = at
+		}
+		pe := pack.Event{ID: id, Class: strOf(ev[contract.FieldClass]), IngestSeq: nodes[id].seq, Body: ev}
+		for _, p := range pack.All() {
+			for _, system := range p.Reaches(pe) {
+				reaches = append(reaches, reach{id, system})
+			}
+		}
+	}
+
+	// Where the chain reaches into a system the manifest has no source for,
+	// the gap is a node in the chain, with its reason: one of four. A chain
+	// that simply stopped there would read as "nothing happened".
+	cov, err := coverage.Report(ctx, tx, tenant, asOf)
+	if err != nil {
+		return nil, err
+	}
+	var gapEdges []any
+	if cov.Manifest.Version > 0 {
+		added := map[string]bool{}
+		for _, r := range reaches {
+			covered, reason, declared := cov.Manifest.System(r.system)
+			if covered {
+				continue
+			}
+			gapID := "gap:" + r.system
+			if !added[gapID] {
+				added[gapID] = true
+				nodeList = append(nodeList, map[string]any{
+					"id": gapID, "gap": true, "system": r.system, "reason": reason, "declared": declared,
+					contract.FieldSourceClass: "absent", "manifest_version": cov.Manifest.Version,
+				})
+			}
+			gapEdges = append(gapEdges, map[string]any{
+				"id": "gap:" + r.event + ":" + r.system, "from": r.event, "to": gapID, "type": pack.Targeted, "method": "coverage-manifest",
+				"evidence": map[string]any{"system": r.system, "manifest_version": cov.Manifest.Version},
+			})
+		}
 	}
 
 	list := make([]edge, 0, len(edges))
@@ -218,10 +261,21 @@ func Query(ctx context.Context, tx *db.Tx, tenant, start string, asOf time.Time)
 		marks = append(marks, map[string]any{"source_id": s, "received_through": last})
 	}
 
+	edgeList = append(edgeList, gapEdges...)
 	out["nodes"] = nodeList
 	if edgeList != nil {
 		out["edges"] = edgeList
 	}
+	// The answer says whether it is final. It is provisional while any
+	// source may still deliver something from the time the chain spans.
+	through := asOf
+	if latest != "" && latest < t {
+		through, _ = time.Parse("2006-01-02T15:04:05.000000000Z", latest)
+	}
+	final := cov.Provisional(through)
+	out["provisional"] = final["provisional"]
+	out["behind"] = final["behind"]
+	out["manifest_version"] = cov.Manifest.Version
 	if weakest != nil {
 		out["weakest_link"] = weakest
 	}

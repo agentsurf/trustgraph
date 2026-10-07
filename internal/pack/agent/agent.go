@@ -62,6 +62,16 @@ func Signature(ev pack.Event) string {
 	return ev.Extension("agent_id") + "|" + ev.Extension("tool") + "|" + ev.Extension("integration")
 }
 
+func (Pack) Reaches(ev pack.Event) []string {
+	if ev.Class != "agent.tool.call" {
+		return nil
+	}
+	if v := ev.Extension("integration"); v != "" {
+		return []string{v}
+	}
+	return nil
+}
+
 func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}, Credential{}} }
 
 func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}, Orphans{}} }

@@ -4,14 +4,19 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/agentsurf/trustgraph/internal/app"
+	"github.com/agentsurf/trustgraph/internal/evidencepack"
+	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/segment"
 	"github.com/agentsurf/trustgraph/internal/verify"
 )
 
@@ -28,6 +33,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	segmentsDir := fs.String("segments-dir", "", "check a local copy of the segments in place of the evidence log")
 	keyFile := fs.String("public-key", "", "file holding the tenant's public key in hex (default: the key published in the anchor)")
 	exportFile := fs.String("export", "", "check an export file made with proofs, in place of the evidence log")
+	packFile := fs.String("pack", "", "check a signed evidence pack, in place of the evidence log")
 	dump := fs.Bool("dump", false, "after verifying, print every sealed event as a line of JSON instead of the summary")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: audit-verify --tenant <id> [flags]")
@@ -41,6 +47,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if *exportFile != "" {
 		return verifyExport(ctx, *exportFile, *keyFile, &cfg, stdout, stderr)
+	}
+	if *packFile != "" {
+		return verifyPack(ctx, *packFile, *keyFile, &cfg, stdout, stderr)
 	}
 	if *tenant == "" || fs.NArg() > 0 {
 		fs.Usage()
@@ -155,6 +164,121 @@ func verifyExport(ctx context.Context, path, keyFile string, cfg *app.Config, st
 	fmt.Fprintf(stdout, "events       %d, each proved to be in a signed checkpoint\n", report.Events)
 	fmt.Fprintf(stdout, "checkpoints  %d, each signature valid\n", report.Checkpoints)
 	fmt.Fprintln(stdout, "export verification passed")
+	return 0
+}
+
+// verifyPack checks a signed evidence pack: that it has not been changed
+// since it was made, that the tenant's key signed it, and, when the anchor
+// can be read, that the checkpoint it cites is the one that was anchored.
+func verifyPack(ctx context.Context, path, keyFile string, cfg *app.Config, stdout, stderr io.Writer) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "audit-verify:", err)
+		return 2
+	}
+	var given ed25519.PublicKey
+	var anchor objstore.Store
+	if keyFile != "" {
+		raw, err := os.ReadFile(keyFile)
+		if err == nil {
+			given, err = seal.DecodePublicKey(raw)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "audit-verify: public key %s: %v\n", keyFile, err)
+			return 2
+		}
+	} else {
+		if err := cfg.Resolve(); err != nil {
+			fmt.Fprintln(stderr, "audit-verify:", err)
+			return 2
+		}
+		if anchor, err = cfg.OpenAnchor(ctx); err != nil {
+			fmt.Fprintln(stderr, "audit-verify:", err)
+			return 2
+		}
+	}
+	c, err := evidencepack.Verify(data, func(tenant, keyID string) (ed25519.PublicKey, error) {
+		if given != nil {
+			return given, nil
+		}
+		raw, err := anchor.Get(ctx, segment.PublicKeyKey(tenant, keyID))
+		if err != nil {
+			return nil, fmt.Errorf("the anchor has no public key %s for tenant %s: %w", keyID, tenant, err)
+		}
+		return seal.DecodePublicKey(raw)
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "FAIL ", err)
+		fmt.Fprintln(stderr, "pack verification FAILED")
+		return 1
+	}
+	answer, _ := c.Body["answer"].(map[string]any)
+	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+	events, _ := answer["events"].(map[string]any)
+	cp, _ := events["checkpoint"].(map[string]any)
+	checkpointLine := "none: nothing had been sealed"
+	if cp != nil {
+		seq, _ := cp["seq"].(float64)
+		checkpointLine = fmt.Sprintf("%d, chain root %s", int64(seq), str(cp, "chain_root"))
+		if anchor != nil {
+			// The pack rests on a checkpoint. It must be the one in the anchor.
+			raw, err := anchor.Get(ctx, segment.CheckpointKey(c.Tenant, int64(seq)))
+			var anchored *seal.Checkpoint
+			if err == nil {
+				anchored, err = seal.ParseCheckpoint(raw)
+			}
+			switch {
+			case err != nil:
+				fmt.Fprintf(stderr, "FAIL  the pack cites checkpoint %d, which cannot be read from the anchor: %v\n", int64(seq), err)
+				fmt.Fprintln(stderr, "pack verification FAILED")
+				return 1
+			case anchored.ChainRoot.String() != str(cp, "chain_root"):
+				fmt.Fprintf(stderr, "FAIL  the pack cites checkpoint %d with chain root %s; the anchor holds %s\n", int64(seq), str(cp, "chain_root"), anchored.ChainRoot)
+				fmt.Fprintln(stderr, "pack verification FAILED")
+				return 1
+			}
+			checkpointLine += ", as anchored"
+		}
+	}
+	fmt.Fprintf(stdout, "pack         %s\n", c.ID)
+	fmt.Fprintf(stdout, "tenant       %s\n", c.Tenant)
+	fmt.Fprintf(stdout, "question     %s\n", c.Question)
+	fmt.Fprintf(stdout, "as of        %s\n", c.AsOf)
+	if period, _ := answer["period"].(map[string]any); period != nil {
+		fmt.Fprintf(stdout, "period       %s to %s\n", str(period, "from"), str(period, "to"))
+	}
+	if cov, _ := answer["coverage"].(map[string]any); cov != nil {
+		fmt.Fprintf(stdout, "manifest     version %v\n", cov["manifest_version"])
+		sources, _ := cov["sources"].([]any)
+		for _, s := range sources {
+			m, _ := s.(map[string]any)
+			switch {
+			case m["state"] == "gap":
+				fmt.Fprintf(stdout, "  %-22s no data: %s\n", str(m, "source_id"), str(m, "gap_reason"))
+			case str(m, "heard_through") == "":
+				fmt.Fprintf(stdout, "  %-22s %s\n", str(m, "source_id"), str(m, "state"))
+			default:
+				fmt.Fprintf(stdout, "  %-22s %s, heard through %s\n", str(m, "source_id"), str(m, "state"), str(m, "heard_through"))
+			}
+		}
+	}
+	if events != nil {
+		fmt.Fprintf(stdout, "events       %v in the period\n", events["total"])
+	}
+	fmt.Fprintf(stdout, "checkpoint   %s\n", checkpointLine)
+	if answer["provisional"] == true {
+		behind, _ := answer["behind"].([]any)
+		var names []string
+		for _, b := range behind {
+			m, _ := b.(map[string]any)
+			names = append(names, str(m, "source_id"))
+		}
+		fmt.Fprintf(stdout, "PROVISIONAL  not yet final: still waiting on %s\n", strings.Join(names, ", "))
+	} else if _, has := answer["provisional"]; has {
+		fmt.Fprintln(stdout, "final        every source was complete through the end of the period")
+	}
+	fmt.Fprintf(stdout, "signature    valid, key %s\n", c.KeyID)
+	fmt.Fprintln(stdout, "pack verification passed")
 	return 0
 }
 

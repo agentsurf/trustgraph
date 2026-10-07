@@ -9,6 +9,7 @@
 #   ./identity.sh owner-leaves     the person leaves the company, dated now
 #   ./identity.sh orphan-agent     the registry records an agent with no owner
 #   ./identity.sh revoke-unused    the grant that was never used is revoked
+#   ./identity.sh late-event       a record an hour old arrives now: the grant the agent uses was revoked
 . "$(dirname "$0")/lib.sh"
 
 if [ ! -f "$LAB_ENV_OUT" ]; then
@@ -66,8 +67,14 @@ case "${1:-}" in
     once revoke-unused
     idp --type revoke grant_id=g-crm-delete subject=crm-helper reason="never used" actor=it-admin@lab.example
     ;;
+  late-event)
+    needs grants-basic
+    once late-event
+    # The provider delivers this an hour after it happened.
+    idp --type revoke --ago 1h grant_id=g-crm-write subject=crm-helper reason="access review" actor=it-admin@lab.example
+    ;;
   *)
-    fail "usage: identity.sh <grants-basic|reassign-email|owner-leaves|orphan-agent|revoke-unused>"
+    fail "usage: identity.sh <grants-basic|reassign-email|owner-leaves|orphan-agent|revoke-unused|late-event>"
     exit 2
     ;;
 esac

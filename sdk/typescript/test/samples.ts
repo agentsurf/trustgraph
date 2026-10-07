@@ -41,6 +41,9 @@ export function drafts(): Draft[] {
       principal: WHO, outcome: "succeeded", entity_id: "ent-1", system: "slack", external_id: "U123",
       relation: "same-as", reason: "confirmed by HR",
     }),
+    audit.sourceChecked({
+      principal: WHO, outcome: "succeeded", connector: "idp", kind: "idp-audit", position: "42", records: 3,
+    }),
     audit.sampleAction({ principal: WHO, outcome: "succeeded", operation: "transfer", amount: 12.5 }),
     audit.sampleView({ principal: WHO, outcome: "succeeded", page: "/home" }),
     audit.agentIdentityRegistered({

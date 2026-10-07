@@ -70,6 +70,9 @@ func samples(t *testing.T) []Draft {
 			return ResolutionOverride(ResolutionOverrideParams{Core: core, EntityID: "ent-1", System: "slack", ExternalID: "U123", Relation: "same-as", Reason: "confirmed by HR"})
 		},
 		func() (Draft, error) {
+			return SourceChecked(SourceCheckedParams{Core: core, Connector: "idp", Kind: "idp-audit", Position: "42", Records: 3})
+		},
+		func() (Draft, error) {
 			amount := 12.5
 			return SampleAction(SampleActionParams{Core: core, Operation: "transfer", Amount: &amount})
 		},

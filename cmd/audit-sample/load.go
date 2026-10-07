@@ -369,7 +369,10 @@ func account(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "audit-sample: the evidence log does not verify: %s\n", report.Problems[0])
 			return 1
 		}
-		pending := len(report.Unsealed) > 0
+		// Other emitters, such as the connectors, keep writing, so there
+		// is always something waiting to be sealed. Only this run's own
+		// events are waited for.
+		pending := false
 		for class, seqs := range issued {
 			for seq, f := range seqs {
 				if f.withheld != "lost" && !sealed[class][seq] && explained[class][seq] == "" {

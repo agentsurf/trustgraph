@@ -86,3 +86,7 @@ func ParseKey(key string) (Parts, error) {
 	}
 	return p, nil
 }
+
+// PackKey is the key of a signed evidence pack. Packs are kept beside the
+// tenant's segments and, like them, are written once.
+func PackKey(tenant, id string) string { return "t/" + tenant + "/pack/" + id + ".json" }

@@ -19,6 +19,10 @@ sed -e "s|^LAB_DATA_DIR=.*|LAB_DATA_DIR=$work/data|" \
     -e "s|^LAB_API=.*|LAB_API=127.0.0.1:$api_port|" \
     -e "s|^LAB_MOCK=.*|LAB_MOCK=127.0.0.1:$mock_port|" \
     -e "s|^LAB_PULL_INTERVAL=.*|LAB_PULL_INTERVAL=200ms|" \
+    -e "s|^LAB_CHECK_EVERY=.*|LAB_CHECK_EVERY=500ms|" \
+    -e "s|^LAB_SOURCE_SILENT_AFTER=.*|LAB_SOURCE_SILENT_AFTER=5s|" \
+    -e "s|^LAB_VOLUME_WINDOW=.*|LAB_VOLUME_WINDOW=5s|" \
+    -e "s|^LAB_DEFAULT_HORIZON=.*|LAB_DEFAULT_HORIZON=1s|" \
     -e "s|^LAB_CREDENTIAL_REFRESH=.*|LAB_CREDENTIAL_REFRESH=200ms|" \
     -e "s|^LAB_GRACE=.*|LAB_GRACE=2s|" \
     -e "s|^LAB_SILENT_AFTER=.*|LAB_SILENT_AFTER=2s|" \
@@ -69,6 +73,52 @@ grant_chain() {
   done
   printf '%s\n' "$out"
   return 1
+}
+gap_chain() {
+  local out call
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  out="$("$LAB_DIR/demo-agent.sh" --integration legacy-erp)" || { printf '%s\n' "$out"; return 1; }
+  call="$(printf '%s\n' "$out" | sed -n 's/^tool_call_event=//p')"
+  for _ in $(seq 1 100); do
+    out="$(curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/chains?event=$call")"
+    if printf '%s' "$out" | grep -q '"gap":true'; then printf '%s' "$out" | grep -o '"gap":true[^}]*'; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+silence_found() {
+  local out
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  for _ in $(seq 1 150); do
+    out="$(auditd findings --tenant "$TENANT" 2>&1 || true)"
+    if printf '%s' "$out" | grep -q 'source idp has gone quiet'; then printf '%s\n' "$out"; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+silence_resolved() {
+  local out
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  for _ in $(seq 1 150); do
+    out="$(auditd findings --tenant "$TENANT" --all 2>&1 | grep 'source idp' || true)"
+    if printf '%s' "$out" | grep -q 'reporting again' && ! printf '%s' "$out" | grep -q '\[open\]'; then printf '%s\n' "$out"; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+pack_now() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  local now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/questions/attestation?from=2020-01-01T00:00:00Z&to=$now" > "$work/pack.json" || return 1
+  audit-verify --pack "$work/pack.json"
 }
 orphan_found() {
   local out
@@ -146,6 +196,14 @@ for run in 1 2; do
   expect "run $run: a script is played once" 1 "already played" "$LAB_DIR/identity.sh" grants-basic
   expect "run $run: a run under the grant begins its chain at the grant" 0 "credential" grant_chain
   expect "run $run: an agent with no owner raises a finding on its own" 0 "no_owner" orphan_found
+  # Coverage: a call into a system with no audit interface shows as a gap,
+  # and a source that stops answering is found and then seen to recover.
+  expect "run $run: a chain into an uncovered system holds a gap node" 0 '"reason":"no_audit_interface"' gap_chain
+  expect "run $run: stop the mock sources" 0 "mock: stopped" "$LAB_DIR/ctl.sh" mock stop
+  expect "run $run: the silent source is found" 0 "source idp has gone quiet" silence_found
+  expect "run $run: a pack made meanwhile is provisional, and verifies" 0 "PROVISIONAL" pack_now
+  expect "run $run: start the mock sources again" 0 "mock: started" "$LAB_DIR/ctl.sh" mock start
+  expect "run $run: the silence finding is resolved" 0 "the source is reporting again" silence_resolved
   # Taking one program away and bringing it back, as the human tests do.
   expect "run $run: kill the collector" 0 "collector: killed" "$LAB_DIR/ctl.sh" collector kill
   expect "run $run: status shows it gone" 0 "collector    not running" "$LAB_DIR/ctl.sh" status

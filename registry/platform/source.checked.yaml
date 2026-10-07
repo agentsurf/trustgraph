@@ -1,0 +1,14 @@
+class: source.checked
+version: 1
+owner: audit-platform
+description: A connector read to the end of a source's audit log. The source was reachable and had nothing newer at that moment.
+retention_class: execution
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  connector: {type: string, required: true, description: "The connector's name, which is the source id of the events it writes"}
+  kind:      {type: string, required: true}
+  position:  {type: string, required: true, description: "How far the connector has read"}
+  records:   {type: integer, required: true, description: "Records read since the last check"}
+sensitive: []

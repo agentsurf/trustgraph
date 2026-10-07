@@ -30,6 +30,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/connect"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/coverage"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/ingest"
@@ -68,6 +69,14 @@ Pull connectors
   connector list   [--tenant <id or name>]
   connector kinds                    the kinds this binary has, and what each cannot see
 
+Coverage
+  coverage show     --tenant <id or name> [--version <n>] [--json]   what the log can see, and what it cannot
+  coverage declare  --tenant <id or name> --source <id> --arrives sdk|collector|connector|none
+                    [--systems a,b] [--emits a,b] [--cannot-see "one; two"] [--gap-reason <reason>]
+                    [--expected-per-hour <n>] [--horizon <duration>] [--intermittent] [--note <why>]
+  coverage remove   --tenant <id or name> --source <id> [--note <why>]
+  coverage versions --tenant <id or name>
+
 Views
   rebuild          --tenant <id or name>    empty the index and refill it from the evidence log
 
@@ -104,6 +113,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = connectorList(ctx, args[2:], stdout, stderr)
 	case cmd == "connector" && len(args) > 1 && args[1] == "kinds":
 		err = connectorKinds(stdout)
+	case cmd == "coverage" && len(args) > 1 && args[1] == "show":
+		err = coverageShow(ctx, args[2:], stdout, stderr)
+	case cmd == "coverage" && len(args) > 1 && args[1] == "declare":
+		err = coverageDeclare(ctx, args[2:], stdout, stderr)
+	case cmd == "coverage" && len(args) > 1 && args[1] == "remove":
+		err = coverageRemove(ctx, args[2:], stdout, stderr)
+	case cmd == "coverage" && len(args) > 1 && args[1] == "versions":
+		err = coverageVersions(ctx, args[2:], stdout, stderr)
 	case cmd == "all" || cmd == "ingest" || cmd == "sealer" || cmd == "worker" || cmd == "api" || cmd == "connector":
 		err = serve(ctx, cmd, args[1:], stderr)
 	case cmd == "tenant" && len(args) > 1 && args[1] == "create":
@@ -185,6 +202,8 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	interval := fs.Duration("seal-interval", envDuration("TRUSTGRAPH_SEAL_INTERVAL", 2*time.Second), "how often the sealer looks for segments [TRUSTGRAPH_SEAL_INTERVAL]")
 	lookback := fs.Duration("lookback", 2*time.Hour, "how far back each sealing pass lists; a full scan runs every 300 passes")
 	grace := fs.Duration("grace", envDuration("TRUSTGRAPH_GRACE", 5*time.Minute), "how long a sequence hole may stay unexplained before it is a loss finding [TRUSTGRAPH_GRACE]")
+	checkEvery := fs.Duration("check-every", envDuration("TRUSTGRAPH_CHECK_EVERY", 30*time.Second), "how often a connector records that it read a source to its end [TRUSTGRAPH_CHECK_EVERY]")
+	coverageFlags(fs)
 	pullInterval := fs.Duration("pull-interval", envDuration("TRUSTGRAPH_PULL_INTERVAL", 30*time.Second), "how often each connector is pulled [TRUSTGRAPH_PULL_INTERVAL]")
 	silentAfter := fs.Duration("silent-after", envDuration("TRUSTGRAPH_SILENT_AFTER", 2*time.Minute), "how long after its last heartbeat a running emitter is taken to be dead [TRUSTGRAPH_SILENT_AFTER]")
 	if err := parse(fs, args, &cfg); err != nil {
@@ -307,7 +326,8 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 			return err
 		}
 		// A connector writes straight to the evidence log, as ingest does.
-		runner := &connect.Runner{DB: database, Log: log, Recorder: &ingest.Local{Registry: reg, Store: evidence}}
+		local := &ingest.Local{Registry: reg, Store: evidence, SourceID: "audit-connectors", Instance: "connectors-" + contract.NewUUIDv7(time.Now())}
+		runner := &connect.Runner{DB: database, Log: log, Recorder: local, Checks: local, CheckEvery: *checkEvery}
 		log.Info("connectors are running", "interval", pullInterval.String(), "kinds", strings.Join(connect.Kinds(), ","))
 		wg.Add(1)
 		go func() {
@@ -326,6 +346,13 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		// Every read is written to the evidence log before it is served.
 		recorder := &ingest.Local{Registry: reg, Store: evidence, SourceID: "audit-api", Instance: "api-" + contract.NewUUIDv7(time.Now())}
 		srv := &api.Server{DB: database, Evidence: evidence, Recorder: recorder, Log: log}
+		// Evidence packs are signed with the tenant's key. An API that
+		// cannot reach the keys still serves every other read.
+		if signer, err := cfg.OpenSigner(); err == nil {
+			srv.Signer = signer
+		} else {
+			log.Warn("evidence packs cannot be signed by this process", "error", err)
+		}
 		httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		log.Info("the read API is listening", "address", apiLn.Addr().String())
 		wg.Add(1)
@@ -814,6 +841,12 @@ func findingsReport(ctx context.Context, args []string, stdout, stderr io.Writer
 		case completeness.KindSilent:
 			fmt.Fprintf(stdout, "%s  silent_emitter  %v stopped reporting with no final heartbeat; last heard %v  [%s]\n",
 				f.ID, f.Body["emitter_instance"], f.Body["last_heartbeat"], state)
+		case coverage.KindSilent:
+			why := fmt.Sprintf("it has not been heard from since %v", f.Body["last_heard"])
+			if f.Body["reason"] == "below_expected_volume" {
+				why = fmt.Sprintf("it is heard from, but sent %v events where it normally sends %v an hour", f.Body["received_in_window"], f.Body["expected_per_hour"])
+			}
+			fmt.Fprintf(stdout, "%s  silent_source  source %s has gone quiet: %s (%v)  [%s]\n", f.ID, f.Subject, why, f.Body["reason"], state)
 		case identity.KindOrphan:
 			why := map[string]string{
 				"no_owner":       "the registry names no owner",
@@ -968,4 +1001,221 @@ func connectorKinds(stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// coverageFlags adds the settings that decide when a source is silent and
+// when an answer is final. Every role and report must use the same values,
+// so they come from the environment as well as from flags.
+func coverageFlags(fs *flag.FlagSet) {
+	coverage.Config.SilentAfter = envDuration("TRUSTGRAPH_SOURCE_SILENT_AFTER", time.Hour)
+	coverage.Config.DefaultHorizon = envDuration("TRUSTGRAPH_DEFAULT_HORIZON", 5*time.Minute)
+	coverage.Config.VolumeWindow = envDuration("TRUSTGRAPH_VOLUME_WINDOW", time.Hour)
+	fs.DurationVar(&coverage.Config.SilentAfter, "source-silent-after", coverage.Config.SilentAfter, "how long a source may go unheard before it is a silence finding [TRUSTGRAPH_SOURCE_SILENT_AFTER]")
+	fs.DurationVar(&coverage.Config.DefaultHorizon, "default-horizon", coverage.Config.DefaultHorizon, "how long after an event happens it may still be on its way, for a source that declares nothing [TRUSTGRAPH_DEFAULT_HORIZON]")
+	fs.DurationVar(&coverage.Config.VolumeWindow, "volume-window", coverage.Config.VolumeWindow, "the window received volume is compared with expected volume over [TRUSTGRAPH_VOLUME_WINDOW]")
+}
+
+func coverageShow(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("coverage show", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	version := fs.Int("version", 0, "print this version of the manifest, as it was declared")
+	asJSON := fs.Bool("json", false, "print as JSON")
+	coverageFlags(fs)
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"coverage show needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	if *version > 0 {
+		var m coverage.Manifest
+		var found bool
+		err := database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+			m, found, err = coverage.Version(ctx, tx, t.ID, *version)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the manifest has no version %d", *version)
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(m)
+	}
+	var res *coverage.Result
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		res, err = coverage.Report(ctx, tx, t.ID, time.Now())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res.Map())
+	}
+	fmt.Fprintf(stdout, "coverage manifest version %d", res.Manifest.Version)
+	if res.Manifest.Version == 0 {
+		fmt.Fprint(stdout, ": nothing has been declared")
+	}
+	fmt.Fprintln(stdout)
+	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "source\tarrives\tstate\tevents\theard through\thorizon\tdelay p95")
+	for _, s := range res.Sources {
+		name := s.SourceID
+		if s.Own {
+			name += " (the service's own)"
+		} else if !s.Declared {
+			name += " (not in the manifest)"
+		}
+		if s.IsGap() {
+			fmt.Fprintf(w, "%s\t%s\tno data: %s\t\t\t\t\n", name, s.Arrives, s.GapReason)
+			continue
+		}
+		delay := "-"
+		if s.Samples > 0 {
+			delay = time.Duration(s.DelayP95 * float64(time.Second)).Round(time.Millisecond).String()
+		}
+		heard := s.Watermark
+		if heard == "" {
+			heard = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", name, s.Arrives, s.State, s.Events, heard,
+			time.Duration(s.Horizon*float64(time.Second)).Round(time.Millisecond), delay)
+	}
+	w.Flush()
+	for _, s := range res.Sources {
+		for _, blind := range s.CannotSee {
+			fmt.Fprintf(stdout, "  %s cannot see: %s\n", s.SourceID, blind)
+		}
+	}
+	return nil
+}
+
+func coverageDeclare(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("coverage declare", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	source := fs.String("source", "", "the source id its events carry; for a system nothing arrives from, the system's name")
+	arrives := fs.String("arrives", "", "how its events arrive: sdk, collector, connector, or none")
+	systems := fs.String("systems", "", "external systems this source reports on, comma separated")
+	emits := fs.String("emits", "", "classes it emits, comma separated")
+	cannotSee := fs.String("cannot-see", "", "what it cannot tell you, separated by semicolons")
+	gapReason := fs.String("gap-reason", "", "with --arrives none, why there is no data: "+strings.Join(coverage.GapReasons, ", "))
+	expected := fs.Float64("expected-per-hour", 0, "events an hour it normally sends")
+	horizon := fs.Duration("horizon", 0, "how long after an event happens it may still be on its way")
+	intermittent := fs.Bool("intermittent", false, "it runs now and then; its silence is not a finding")
+	by := fs.String("by", envOr("USER", "operator"), "who is making the change")
+	note := fs.String("note", "", "why")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || *source == "" || *arrives == "" {
+		return &usageError{"coverage declare needs --tenant, --source and --arrives"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	entry := coverage.Source{
+		SourceID: *source, Arrives: *arrives, Systems: splitList(*systems), Emits: splitList(*emits), GapReason: *gapReason,
+		ExpectedPerHour: *expected, HorizonSeconds: horizon.Seconds(), Intermittent: *intermittent,
+	}
+	for _, part := range strings.Split(*cannotSee, ";") {
+		if part = strings.TrimSpace(part); part != "" {
+			entry.CannotSee = append(entry.CannotSee, part)
+		}
+	}
+	var m coverage.Manifest
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		m, err = coverage.Declare(ctx, tx, t.ID, entry, *by, *note, time.Now())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "source=%s\nmanifest_version=%d\n", *source, m.Version)
+	return nil
+}
+
+func coverageRemove(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("coverage remove", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	source := fs.String("source", "", "the source to take out of the manifest")
+	by := fs.String("by", envOr("USER", "operator"), "who is making the change")
+	note := fs.String("note", "", "why")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || *source == "" {
+		return &usageError{"coverage remove needs --tenant and --source"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	var m coverage.Manifest
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		m, err = coverage.Remove(ctx, tx, t.ID, *source, *by, *note, time.Now())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "removed=%s\nmanifest_version=%d\n", *source, m.Version)
+	return nil
+}
+
+func coverageVersions(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("coverage versions", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"coverage versions needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	return database.TenantTx(ctx, t.ID, func(tx *db.Tx) error {
+		for v := 1; ; v++ {
+			m, found, err := coverage.Version(ctx, tx, t.ID, v)
+			if err != nil || !found {
+				return err
+			}
+			fmt.Fprintf(stdout, "%d  %s  %s  %d sources  %s\n", m.Version, m.CreatedAt, m.CreatedBy, len(m.Sources), m.Note)
+		}
+	})
 }

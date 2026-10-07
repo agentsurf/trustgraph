@@ -36,6 +36,7 @@ func (Pack) Keys(ev pack.Event) []pack.Key {
 	return keys
 }
 
+func (Pack) Reaches(pack.Event) []string  { return nil }
 func (Pack) Linkers() []pack.Linker       { return []pack.Linker{Revocation{}} }
 func (Pack) Resolvers() []pack.Resolver   { return []pack.Resolver{Directory{}} }
 func (Pack) Connectors() []pack.Connector { return []pack.Connector{IDPAudit{}} }

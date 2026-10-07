@@ -8,6 +8,7 @@
 #   ./demo-agent.sh --tools 2            two tool calls: two branches
 #   ./demo-agent.sh --agent-id <id>      another run by an agent already registered
 #   ./demo-agent.sh --repeat 50          many runs
+#   ./demo-agent.sh --integration <name> the tool calls go to this system (default salesforce)
 . "$(dirname "$0")/lib.sh"
 
 if [ ! -f "$LAB_ENV_OUT" ]; then

@@ -18,6 +18,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/access"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/evidencepack"
 	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/view"
 	"github.com/agentsurf/trustgraph/sdk/go/audit"
@@ -34,8 +35,11 @@ type Server struct {
 	DB       *db.DB
 	Evidence objstore.Store
 	Recorder Recorder
-	Log      *slog.Logger
-	Now      func() time.Time
+	// Signer signs evidence packs with the tenant's key. Without one, a
+	// question whose answer is a pack is refused.
+	Signer evidencepack.Signer
+	Log    *slog.Logger
+	Now    func() time.Time
 }
 
 func (s *Server) now() time.Time {
@@ -53,6 +57,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/export", s.export)
 	mux.HandleFunc("GET /v1/chains", s.chains)
 	mux.HandleFunc("GET /v1/questions/{name}", s.question)
+	mux.HandleFunc("GET /v1/coverage", s.coverage)
+	mux.HandleFunc("GET /v1/packs/{id}", s.getPack)
 	mux.HandleFunc("GET /v1/resolution", s.resolution)
 	mux.HandleFunc("POST /v1/resolution/overrides", s.override)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

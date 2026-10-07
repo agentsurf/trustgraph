@@ -1,7 +1,7 @@
 package api
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -9,8 +9,10 @@ import (
 	"github.com/agentsurf/trustgraph/internal/access"
 	"github.com/agentsurf/trustgraph/internal/chain"
 	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/coverage"
 	"github.com/agentsurf/trustgraph/internal/db"
-	"github.com/agentsurf/trustgraph/internal/identity"
+	"github.com/agentsurf/trustgraph/internal/evidencepack"
+	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/view"
 )
@@ -66,22 +68,6 @@ func (s *Server) chains(w http.ResponseWriter, r *http.Request) {
 	respond(w, out)
 }
 
-// chains gives a question access to the graph inside one transaction.
-type graph struct {
-	pack.Reader
-	tx     *db.Tx
-	tenant string
-}
-
-func (g graph) Chain(ctx context.Context, eventID string, asOf time.Time) (map[string]any, error) {
-	return chain.Query(ctx, g.tx, g.tenant, eventID, asOf)
-}
-
-func (g graph) Owned(ctx context.Context, system string, asOf time.Time) ([]pack.Owned, error) {
-	t := contract.FormatSortable(asOf)
-	return identity.Owned(ctx, g.tx, g.tenant, system, t, t)
-}
-
 // question answers a pack's named question, as of a time.
 func (s *Server) question(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -106,7 +92,7 @@ func (s *Server) question(w http.ResponseWriter, r *http.Request) {
 	}
 	var answer map[string]any
 	err := s.DB.TenantTx(r.Context(), g.Tenant, func(tx *db.Tx) (err error) {
-		answer, err = q.Answer(r.Context(), graph{Reader: view.NewReader(tx, g.Tenant), tx: tx, tenant: g.Tenant}, params, asOf)
+		answer, err = q.Answer(r.Context(), view.NewGraph(tx, g.Tenant), params, asOf)
 		return err
 	})
 	if err != nil {
@@ -114,10 +100,87 @@ func (s *Server) question(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := q.Consequence()
-	respond(w, map[string]any{
+	body := map[string]any{
 		"question":    name,
 		"as_of":       asOfText,
 		"consequence": map[string]any{"kind": c.Kind, "description": c.Description},
 		"answer":      answer,
+	}
+	if c.Kind != "pack" {
+		respond(w, body)
+		return
+	}
+	// A pack is a deliverable: it is signed with the tenant's key and kept,
+	// so the same document can be fetched and checked later.
+	if s.Signer == nil {
+		refuse(w, http.StatusServiceUnavailable, "unavailable", "this service cannot sign packs: it has no access to the tenant's signing key")
+		return
+	}
+	_, doc, err := evidencepack.Seal(r.Context(), s.Signer, s.Evidence, g.Tenant, body)
+	if err != nil {
+		s.Log.Error("pack not made", "tenant", g.Tenant, "error", err)
+		refuse(w, http.StatusServiceUnavailable, "unavailable", "the pack could not be signed and stored, so it was not made")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(doc)
+}
+
+// getPack returns a pack made earlier, exactly as it was made.
+func (s *Server) getPack(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if len(r.URL.Query()) > 0 {
+		refuse(w, http.StatusBadRequest, "bad_request", "a pack is fetched by its id alone")
+		return
+	}
+	g, _, ok := s.authorizeWith(w, r, access.Query{}, readOptions{wholeTenant: true})
+	if !ok {
+		return
+	}
+	doc, err := evidencepack.Load(r.Context(), s.Evidence, g.Tenant, id)
+	if errors.Is(err, objstore.ErrNotFound) {
+		refuse(w, http.StatusNotFound, "not_found", fmt.Sprintf("there is no pack %q", id))
+		return
+	}
+	if err != nil {
+		s.Log.Error("pack not read", "tenant", g.Tenant, "error", err)
+		refuse(w, http.StatusServiceUnavailable, "unavailable", "the pack cannot be read right now")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(doc)
+}
+
+// coverage returns what the log can see, as of a time: the manifest in
+// force, each source's state, and the holes with their reasons.
+func (s *Server) coverage(w http.ResponseWriter, r *http.Request) {
+	for k := range r.URL.Query() {
+		if k != "as_of" {
+			refuse(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown parameter %q", k))
+			return
+		}
+	}
+	asOf, asOfText, ok := s.asOfParam(w, r)
+	if !ok {
+		return
+	}
+	g, _, ok := s.authorizeWith(w, r, access.Query{}, readOptions{asOf: asOfText, wholeTenant: true})
+	if !ok {
+		return
+	}
+	var out map[string]any
+	err := s.DB.TenantTx(r.Context(), g.Tenant, func(tx *db.Tx) error {
+		res, err := coverage.Report(r.Context(), tx, g.Tenant, asOf)
+		if err == nil {
+			out = res.Map()
+			out["findings"], err = coverage.FindingsAsOf(r.Context(), tx, g.Tenant, asOf)
+		}
+		return err
 	})
+	if err != nil {
+		s.Log.Error("coverage failed", "error", err)
+		refuse(w, http.StatusServiceUnavailable, "unavailable", "coverage cannot be worked out right now")
+		return
+	}
+	respond(w, out)
 }

@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/coverage"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/pack"
@@ -57,11 +59,16 @@ func (l *Linker) Pass(ctx context.Context) error {
 	return first
 }
 
-// Watch raises the findings nobody has to ask for: today, agents that
-// nobody answers for.
+// Watch raises the findings nobody has to ask for: agents that nobody
+// answers for, and sources that have gone quiet.
 func (l *Linker) Watch(ctx context.Context, tenant string) error {
 	return l.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
 		raised, err := identity.Evaluate(ctx, tx, tenant, contract.FormatSortable(l.now()))
+		if err == nil {
+			var quiet []completeness.Finding
+			quiet, err = coverage.Watch(ctx, tx, tenant, l.now())
+			raised = append(raised, quiet...)
+		}
 		for _, f := range raised {
 			l.Log.Warn("finding raised", "tenant", tenant, "kind", f.Kind, "subject", f.Subject, "reason", f.Body["reason"])
 		}

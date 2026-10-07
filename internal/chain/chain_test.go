@@ -11,7 +11,6 @@ import (
 	"github.com/agentsurf/trustgraph/internal/chain"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/db"
-	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
@@ -400,7 +399,7 @@ func TestIncidentQuestion(t *testing.T) {
 		t.Helper()
 		var out map[string]any
 		err := h.env.DB.TenantTx(ctx, h.env.Tenant.ID, func(tx *db.Tx) (err error) {
-			out, err = q.Answer(ctx, graph{Reader: view.NewReader(tx, h.env.Tenant.ID), tx: tx, tenant: h.env.Tenant.ID}, map[string]string{"event": event}, asOf)
+			out, err = q.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), map[string]string{"event": event}, asOf)
 			return err
 		})
 		if err != nil {
@@ -436,27 +435,12 @@ func TestIncidentQuestion(t *testing.T) {
 		t.Fatalf("%v", none)
 	}
 	err := h.env.DB.TenantTx(ctx, h.env.Tenant.ID, func(tx *db.Tx) error {
-		_, err := q.Answer(ctx, graph{Reader: view.NewReader(tx, h.env.Tenant.ID), tx: tx, tenant: h.env.Tenant.ID}, map[string]string{}, h.clock.Now())
+		_, err := q.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), map[string]string{}, h.clock.Now())
 		return err
 	})
 	if err == nil {
 		t.Fatal("the incident question answered with no event to start from")
 	}
-}
-
-type graph struct {
-	pack.Reader
-	tx     *db.Tx
-	tenant string
-}
-
-func (g graph) Chain(ctx context.Context, id string, asOf time.Time) (map[string]any, error) {
-	return chain.Query(ctx, g.tx, g.tenant, id, asOf)
-}
-
-func (g graph) Owned(ctx context.Context, system string, asOf time.Time) ([]pack.Owned, error) {
-	at := contract.FormatSortable(asOf)
-	return identity.Owned(ctx, g.tx, g.tenant, system, at, at)
 }
 
 // One tenant's chain never reaches another tenant's events.

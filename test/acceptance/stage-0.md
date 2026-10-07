@@ -10,7 +10,7 @@ Stage 0 has no running service. The tests use the tools and the repository.
 
 | # | Do | Expect |
 | --- | --- | --- |
-| 1 | `./bin/audit-lint registry/` | Exit 0. Prints `registry/: 25 classes checked, ok` |
+| 1 | `./bin/audit-lint registry/` | Exit 0. Prints `registry/: 26 classes checked, ok` |
 | 2 | `cp registry/platform/audit.hold.yaml /tmp/copy.yaml`, delete its `owner` line, then `./bin/audit-lint /tmp/copy.yaml` | Exit 1. Names `/tmp/copy.yaml` and says `missing required key "owner"` |
 | 3 | `./bin/audit-gen --lang python --out /tmp/gen-py` and open `/tmp/gen-py/classes.py` | One function per class: twenty-five in all. Every argument is keyword-only. No function takes a class name |
 | 4 | Save the event below as `/tmp/event.json`, then `./bin/audit-lint /tmp/event.json` | Exit 1. Says `class: "made.up.thing" is not a registered class` |

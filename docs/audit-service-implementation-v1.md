@@ -344,6 +344,16 @@ where e.asserted_at <= :t
 4. Gap nodes in the chain query, with reasons. Provisional marking.
 5. Attestation question: signed evidence pack with as-of time, watermarks, coverage and gaps.
 
+*(Amended at stage 7, for what was built.)*
+
+- *The manifest is stored whole, one row per version.* A change writes the next version; a report cites the version in force at its as-of time. Adding a connector lists it in the manifest with what its kind emits and cannot see. A system the manifest does not list is a hole with reason `not_enabled`, marked as not declared.
+- *How a source is known to be heard from.* A connector that reads a source to the end of its log writes `source.checked`, at most once per check interval. A reachable source with nothing new is then idle, and one that cannot be reached goes silent. For a pushed source the last event or heartbeat counts.
+- *The horizon is declared and measured.* It is the larger of the declared value (or the default) and the 95th percentile of the delay between an event happening and arriving, over the source's last 200 events. Records more than a day old on arrival are a backfill and are left out.
+- *When an answer is provisional.* For a pulled source: when its last successful check, less its horizon, is before the moment the answer is about. For a pushed source, which cannot be asked: until its horizon has passed. A chain is about its latest event; a pack is about the end of its period. A period that has not ended is never final.
+- *Two kinds of quiet.* A `silent_source` finding has reason `not_heard_from` (nothing at all, for the silence window) or `below_expected_volume` (heard from, but under a tenth of its hourly volume, which is declared in the manifest or else its own average over the day before). A source marked intermittent, such as a batch job, raises neither.
+- *A pack is signed by the API with the tenant's key and stored beside the tenant's segments.* Its id is the hash of its content, so the same question as of the same time is the same pack. `audit-verify --pack` checks the signature and that the checkpoint the pack cites is the one in the anchor.
+- *No `watermarks` table.* How far a source has been heard from is read from the index as of the time asked, so it is rebuilt with the index and has an as-of answer.
+
 **Done when:** stopping a connector for an hour raises a silence finding, and a pack produced in that hour is marked provisional.
 
 ### M8. Effects and inferred edges

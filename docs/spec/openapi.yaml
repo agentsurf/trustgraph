@@ -189,7 +189,12 @@ paths:
         events and edges known as of the given time, so the answer for a past
         time does not change when later events arrive. Asked about a time
         before the event was received, the chain is empty. A grant limited to
-        some sources or classes cannot ask for a chain.
+        some sources or classes cannot ask for a chain. Where the chain
+        reaches into a system the coverage manifest has no source for, the
+        gap is a node of the chain: "gap": true, the system, one of the four
+        reasons, source class "absent", joined by an edge with method
+        "coverage-manifest". The answer carries "manifest_version", and
+        "provisional" with the sources it is still waiting on in "behind".
       parameters:
         - name: event
           in: query
@@ -257,6 +262,14 @@ paths:
         reason (no_owner, owner_unknown, owner_departed); it takes no
         parameter. "access-review": the permissions held, when each was last
         used, and which were never used; it takes an optional "subject".
+        "attestation": the evidence pack for a period, "from" and "to". Its
+        consequence is of kind "pack", so the answer is signed with the
+        tenant's key and kept: the response is {pack_id, pack, signature},
+        where pack holds the question, the as-of time, the tenant and the
+        answer. The answer states the coverage and manifest version, the
+        gaps, the open findings, the events counted with the checkpoint that
+        seals them, and whether it is provisional and which sources it is
+        still waiting on.
       parameters:
         - name: name
           in: path
@@ -282,6 +295,87 @@ paths:
                       kind: {type: string, enum: [investigation, alert, report, pack]}
                       description: {type: string}
                   answer: {type: object, additionalProperties: true}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "404": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/coverage:
+    get:
+      summary: What the log can see, as of a time
+      description: >
+        The coverage manifest in force at the time, and each source's state:
+        how it arrives, what it emits and cannot see, when it was last heard
+        from, its measured delay and completeness horizon, and the time it
+        is complete through. A system nothing arrives from has one of four
+        reasons. Sources that send events without being in the manifest are
+        listed as undeclared.
+      parameters:
+        - name: as_of
+          in: query
+          schema: {type: string, format: date-time}
+      responses:
+        "200":
+          description: Coverage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [as_of, manifest_version, sources]
+                properties:
+                  as_of: {type: string, format: date-time}
+                  manifest_version: {type: integer}
+                  gap_reasons: {type: array, items: {type: string}}
+                  undeclared_sources: {type: array, items: {type: string}}
+                  findings: {type: array, items: {type: object, additionalProperties: true}}
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        source_id: {type: string}
+                        arrives: {type: string, enum: [sdk, collector, connector, none]}
+                        state: {type: string, enum: [reporting, idle, quiet, silent, never_seen, gap]}
+                        declared: {type: boolean}
+                        own: {type: boolean}
+                        systems: {type: array, items: {type: string}}
+                        emits: {type: array, items: {type: string}}
+                        cannot_see: {type: array, items: {type: string}}
+                        gap_reason: {type: string, enum: [no_audit_interface, not_enabled, retention_expired, out_of_scope]}
+                        events: {type: integer}
+                        heard_through: {type: string}
+                        complete_through: {type: string}
+                        horizon_seconds: {type: number}
+                        measured_delay: {type: object, additionalProperties: true}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/packs/{id}:
+    get:
+      summary: A signed evidence pack made earlier, exactly as it was made
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: "^pack_[0-9a-f]{32}$"}
+      responses:
+        "200":
+          description: The pack document. Check it with "audit-verify --pack".
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pack_id, pack, signature]
+                properties:
+                  pack_id: {type: string}
+                  pack: {type: object, additionalProperties: true}
+                  signature:
+                    type: object
+                    properties:
+                      alg: {type: string}
+                      key_id: {type: string}
+                      value: {type: string}
         "400": {$ref: "#/components/responses/Refused"}
         "401": {$ref: "#/components/responses/Refused"}
         "403": {$ref: "#/components/responses/Refused"}

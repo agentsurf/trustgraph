@@ -100,6 +100,15 @@ type Chains interface {
 	// Owned returns the entities of an identity space that were active as
 	// of a time, each with who answers for it.
 	Owned(ctx context.Context, system string, asOf time.Time) ([]Owned, error)
+	// Coverage returns the coverage of the tenant as of a time: the
+	// manifest in force, each source's state, and whether an answer about
+	// events through a moment is final yet.
+	Coverage(ctx context.Context, asOf, through time.Time) (map[string]any, error)
+	// Summary counts the events that happened in a period, as received by
+	// a time, and names the checkpoint the count rests on.
+	Summary(ctx context.Context, from, to, asOf time.Time) (map[string]any, error)
+	// Findings returns the findings that were open as of a time.
+	Findings(ctx context.Context, asOf time.Time) ([]any, error)
 }
 
 // Question is a named, as-of query with a consequence attached.
@@ -254,6 +263,10 @@ type Pack interface {
 	Name() string
 	// Keys returns the shared identifiers an event carries.
 	Keys(ev Event) []Key
+	// Reaches names the external systems an event reaches into, such as
+	// the integration a tool call was made to. Where the coverage manifest
+	// has no source for one, the chain shows a gap.
+	Reaches(ev Event) []string
 	Linkers() []Linker
 	Resolvers() []Resolver
 	Connectors() []Connector

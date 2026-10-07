@@ -33,6 +33,18 @@ else
   # Pull connectors: the service reads two third parties' audit logs.
   "$LAB_BIN/auditd" connector add --tenant lab --name idp --kind idp-audit --url "http://$LAB_MOCK/idp/audit" >/dev/null
   "$LAB_BIN/auditd" connector add --tenant lab --name agent-registry --kind agent-registry --url "http://$LAB_MOCK/registry/audit" >/dev/null
+  # The coverage manifest: what the lab's sources emit and cannot see. The
+  # two connectors listed themselves when they were added. The demo services
+  # run only when a tester runs them, so their silence is not a finding.
+  declare_source() { "$LAB_BIN/auditd" coverage declare --tenant lab --by lab-seed --note "lab seed" "$@" >/dev/null; }
+  declare_source --source audit-sample --arrives sdk --intermittent --emits sample.action,sample.view \
+    --cannot-see "anything the service does without calling the SDK"
+  declare_source --source agent-runtime --arrives sdk --intermittent \
+    --emits agent.identity.registered,approval.granted,agent.run.start,policy.decision,agent.tool.call,agent.run.end \
+    --cannot-see "what a tool did inside the system it called"
+  declare_source --source tool-gateway --arrives sdk --intermittent --systems salesforce --emits agent.tool.result \
+    --cannot-see "changes made in the system after the call returned"
+  declare_source --source legacy-erp --arrives none --gap-reason no_audit_interface
   umask 077
   cat > "$COLLECTOR_ENV" <<ENV
 AUDITCOL_LISTEN="$LAB_COLLECTOR"
@@ -51,6 +63,10 @@ export TRUSTGRAPH_COLLECTOR="$TRUSTGRAPH_COLLECTOR"
 export TRUSTGRAPH_ENDPOINT="$TRUSTGRAPH_ENDPOINT"
 # So that reports use the same silence window as the service.
 export TRUSTGRAPH_SILENT_AFTER="$LAB_SILENT_AFTER"
+# So that coverage reports use the same windows as the service.
+export TRUSTGRAPH_SOURCE_SILENT_AFTER="$LAB_SOURCE_SILENT_AFTER"
+export TRUSTGRAPH_VOLUME_WINDOW="$LAB_VOLUME_WINDOW"
+export TRUSTGRAPH_DEFAULT_HORIZON="$LAB_DEFAULT_HORIZON"
 export TRUSTGRAPH_TENANT="$(value "$tenant_out" tenant_id)"
 export TRUSTGRAPH_TOKEN="$(value "$direct_out" token)"
 # The read API, and one read grant of each kind.
@@ -102,6 +118,7 @@ say "collector      $TRUSTGRAPH_COLLECTOR (pid $(running_pid collector)), signin
 say "ingest         $TRUSTGRAPH_ENDPOINT"
 say "API            $API"
 say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant), OPERATOR_TOKEN"
+say "coverage       a manifest of six entries: two connectors, three demo services and one declared hole"
 say "connectors     idp and agent-registry, reading the mock sources at $MOCK"
 say "tokens         in $LAB_ENV_OUT and $COLLECTOR_ENV (shown once at creation; not printed here)"
 say "public key     $TENANT_PUBLIC_KEY"

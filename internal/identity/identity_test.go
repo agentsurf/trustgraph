@@ -425,7 +425,7 @@ func TestOrphanAgentsRaiseFindings(t *testing.T) {
 		ask := func(asOf time.Time) string {
 			var out map[string]any
 			h.tx(func(tx *db.Tx) (err error) {
-				out, err = agent.Orphans{}.Answer(ctx, graph{Reader: view.NewReader(tx, h.env.Tenant.ID), tx: tx, tenant: h.env.Tenant.ID}, nil, asOf)
+				out, err = agent.Orphans{}.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), nil, asOf)
 				return err
 			})
 			m := map[string]any{}
@@ -452,21 +452,6 @@ func TestOrphanAgentsRaiseFindings(t *testing.T) {
 			t.Fatalf("open orphan findings after the retirement: %s", got)
 		}
 	})
-}
-
-type graph struct {
-	pack.Reader
-	tx     *db.Tx
-	tenant string
-}
-
-func (g graph) Chain(ctx context.Context, id string, asOf time.Time) (map[string]any, error) {
-	return chain.Query(ctx, g.tx, g.tenant, id, asOf)
-}
-
-func (g graph) Owned(ctx context.Context, system string, asOf time.Time) ([]pack.Owned, error) {
-	at := contract.FormatSortable(asOf)
-	return identity.Owned(ctx, g.tx, g.tenant, system, at, at)
 }
 
 // A chain begins at the grant: the run is joined to it by the credential,
@@ -528,7 +513,7 @@ func TestChainBeginsAtTheGrant(t *testing.T) {
 				params["subject"] = subject
 			}
 			h.tx(func(tx *db.Tx) (err error) {
-				out, err = iam.AccessReview{}.Answer(ctx, graph{Reader: view.NewReader(tx, h.env.Tenant.ID), tx: tx, tenant: h.env.Tenant.ID}, params, asOf)
+				out, err = iam.AccessReview{}.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), params, asOf)
 				return err
 			})
 			return out
@@ -614,7 +599,7 @@ func TestOwnerIsUnverifiedWithoutADirectory(t *testing.T) {
 	}
 	var out map[string]any
 	h.tx(func(tx *db.Tx) (err error) {
-		out, err = agent.Orphans{}.Answer(ctx, graph{Reader: view.NewReader(tx, h.env.Tenant.ID), tx: tx, tenant: h.env.Tenant.ID}, nil, h.clock.Now())
+		out, err = agent.Orphans{}.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), nil, h.clock.Now())
 		return err
 	})
 	if out["owner_unverified"] != 1 || len(out["orphans"].([]any)) != 1 || out["note"] == nil {

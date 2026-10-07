@@ -16,8 +16,10 @@ import (
 
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/coverage"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/pack"
+	"github.com/agentsurf/trustgraph/sdk/go/audit"
 )
 
 // Config is one configured connector.
@@ -54,8 +56,23 @@ func Kinds() []string {
 	return out
 }
 
-// Add configures a connector for a tenant.
+// Add configures a connector for a tenant and lists it in the tenant's
+// coverage manifest, with what its kind emits and cannot see.
 func Add(ctx context.Context, d *db.DB, c Config) error {
+	if err := add(ctx, d, c); err != nil {
+		return err
+	}
+	conn, _ := Find(c.Kind)
+	m := conn.Manifest()
+	return d.TenantTx(ctx, c.Tenant, func(tx *db.Tx) error {
+		_, err := coverage.Declare(ctx, tx, c.Tenant, coverage.Source{
+			SourceID: c.Name, Arrives: coverage.ArrivesConnector, Emits: m.Emits, CannotSee: m.CannotSee,
+		}, "connector add", "connector "+c.Name+" of kind "+c.Kind+" was added", time.Now())
+		return err
+	})
+}
+
+func add(ctx context.Context, d *db.DB, c Config) error {
 	if !nameRe.MatchString(c.Name) {
 		return fmt.Errorf("connector name %q must be lowercase letters, digits, dot, dash or underscore", c.Name)
 	}
@@ -123,13 +140,67 @@ type Recorder interface {
 	RecordAttested(ctx context.Context, tenant string, events []map[string]any) error
 }
 
+// Checks stores the service's own record that a source was read to its end.
+type Checks interface {
+	Record(ctx context.Context, tenant string, drafts ...audit.Draft) error
+}
+
 // Runner pulls every configured connector.
 type Runner struct {
 	DB       *db.DB
 	Recorder Recorder
 	Log      *slog.Logger
+	// Checks, when set, receives a source.checked event after a pull that
+	// reached the end of a source's log, at most once every CheckEvery.
+	// It is how the service knows a source is reachable and has nothing
+	// newer, which is different from not having been able to ask.
+	Checks     Checks
+	CheckEvery time.Duration
+	Now        func() time.Time
 
-	failing map[string]bool
+	failing   map[string]bool
+	atEnd     map[string]bool
+	checked   map[string]time.Time
+	unchecked map[string]int
+}
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// check records that a source was read to its end.
+func (r *Runner) check(ctx context.Context, c Config, n int) {
+	if r.Checks == nil {
+		return
+	}
+	if r.checked == nil {
+		r.checked, r.unchecked = map[string]time.Time{}, map[string]int{}
+	}
+	key := c.Tenant + "/" + c.Name
+	r.unchecked[key] += n
+	if last, ok := r.checked[key]; ok && r.now().Sub(last) < r.CheckEvery {
+		return
+	}
+	st, err := StatusOf(ctx, r.DB, c)
+	if err != nil {
+		return
+	}
+	d, err := audit.SourceChecked(audit.SourceCheckedParams{
+		Core:      audit.Core{Principal: []audit.Principal{{Kind: "service", ID: "audit-connectors"}}, Outcome: "succeeded", Resource: c.Name},
+		Connector: c.Name, Kind: c.Kind, Position: st.Position, Records: int64(r.unchecked[key]),
+	})
+	if err == nil {
+		err = r.Checks.Record(ctx, c.Tenant, d)
+	}
+	if err != nil {
+		// Not fatal: the source will read as unheard until a check is stored.
+		r.Log.Warn("a source check could not be recorded", "tenant", c.Tenant, "connector", c.Name, "error", err)
+		return
+	}
+	r.checked[key], r.unchecked[key] = r.now(), 0
 }
 
 // Run pulls on each tick until the context ends.
@@ -174,6 +245,9 @@ func (r *Runner) Pass(ctx context.Context) {
 			r.Log.Info("connector recovered", "tenant", c.Tenant, "connector", c.Name)
 		}
 		r.failing[key] = err != nil
+		if err == nil && r.atEnd[key] {
+			r.check(ctx, c, n)
+		}
 		if n > 0 {
 			r.Log.Info("connector pulled", "tenant", c.Tenant, "connector", c.Name, "events", n)
 		}
@@ -233,12 +307,18 @@ func (r *Runner) Pull(ctx context.Context, c Config) (int, error) {
 		return 0, err
 	}
 	total := 0
+	if r.atEnd == nil {
+		r.atEnd = map[string]bool{}
+	}
+	r.atEnd[c.Tenant+"/"+c.Name] = false
 	for round := 0; round < maxRounds; round++ {
 		records, next, err := conn.Pull(ctx, c.Settings, cur.position)
 		if err != nil {
 			return total, err
 		}
 		if len(records) == 0 {
+			// The end of the source's log: nothing newer exists right now.
+			r.atEnd[c.Tenant+"/"+c.Name] = true
 			return total, nil
 		}
 		events := make([]map[string]any, 0, len(records))

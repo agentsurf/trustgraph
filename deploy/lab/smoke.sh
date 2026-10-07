@@ -28,12 +28,13 @@ step() {
 # The number of sealed events, or nothing before the first checkpoint.
 events() { ("$LAB_BIN/audit-verify" 2>/dev/null || true) | sed -n 's/^events  *\([0-9]*\) sealed.*/\1/p'; }
 
-# Wait until at least $1 events are sealed, nothing is waiting, and the
-# verifier passes.
+# Wait until at least $1 events are sealed and the verifier passes. The
+# connectors record a check every few seconds, so something is always
+# waiting to be sealed; that is not waited for.
 sealed_at_least() {
   local out n
   for _ in $(seq 1 150); do
-    if out="$("$LAB_BIN/audit-verify" 2>&1)" && ! printf '%s' "$out" | grep -q 'not sealed'; then
+    if out="$("$LAB_BIN/audit-verify" 2>&1)"; then
       n="$(printf '%s\n' "$out" | sed -n 's/^events  *\([0-9]*\) sealed.*/\1/p')"
       if [ "${n:-0}" -ge "$1" ]; then
         printf '%s\n' "$out"
@@ -120,6 +121,19 @@ pulled() {
 }
 step "the mock sources are running" "mock    running" "$LAB_DIR/ctl.sh" status
 step "a grant in the identity provider's log is pulled, and marked attested" '"source_class":"attested" ' pulled
+
+# Coverage: the manifest is served, and the connector's source is being heard.
+covered() {
+  local out
+  for _ in $(seq 1 100); do
+    out="$(curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/coverage")"
+    if printf '%s' "$out" | grep -qE '"source_id":"idp","state":"(reporting|idle)"'; then echo "idp is heard from"; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+step "coverage lists the identity provider as a source that is heard from" "idp is heard from" covered
 
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."

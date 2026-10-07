@@ -32,6 +32,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	repeat := fs.Int("repeat", 1, "how many runs to make")
 	agentID := fs.String("agent-id", "", "the agent's id (default: a new agent, registered by this run)")
 	owner := fs.String("owner", "alice@example.test", "the human who owns the agent and approves the work; empty registers an agent with no owner")
+	integration := fs.String("integration", "salesforce", "the system the tool calls go to")
 	credential := fs.String("credential", "", "the credential the agent acts with, as the identity provider issued it; recorded on the run")
 	collector := fs.String("collector", envOr("TRUSTGRAPH_COLLECTOR", "http://127.0.0.1:4318"), "the local collector [TRUSTGRAPH_COLLECTOR]")
 	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
@@ -85,7 +86,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				Principal: []audit.Principal{{Kind: "agent", ID: r.Header.Get("X-Agent-Id")}, {Kind: "service", ID: "tool-gateway"}},
 				Outcome:   "succeeded", Resource: "crm/account-42",
 			},
-			CallID: corr.RequestID, Tool: r.PathValue("tool"), Integration: "salesforce", Status: "succeeded",
+			CallID: corr.RequestID, Tool: r.PathValue("tool"), Integration: *integration, Status: "succeeded",
 		})
 		w.WriteHeader(http.StatusOK)
 	})
@@ -179,7 +180,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			// Fail-closed: the call is recorded before it is made.
 			if err := runtime.AgentToolCall(callCtx, audit.AgentToolCallParams{
 				Core:  audit.Core{Principal: actors, Outcome: outcome, Resource: "crm/account-42", Authority: approval},
-				RunID: runID, CallID: call.RequestID, AgentID: agent, Tool: tool, Integration: "salesforce", Decision: decision,
+				RunID: runID, CallID: call.RequestID, AgentID: agent, Tool: tool, Integration: *integration, Decision: decision,
 				Arguments: &audit.PayloadRef{Ref: "mem://" + runID + "/arguments", Hash: "sha256:" + hex.EncodeToString(sum[:])},
 			}); err != nil {
 				fail("recording the tool call; it was not made", err)

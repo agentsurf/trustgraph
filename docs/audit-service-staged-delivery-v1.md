@@ -330,6 +330,8 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 - A source that went quiet looks different from an agent that stopped acting.
 - Every answer is reproducible as of a time, and says when it is not yet final.
 
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-7.md`. The lab's silence window is 20 seconds, not two minutes, and its default horizon is 5 seconds. Stopping the connector means stopping the mock sources it reads, so both connectors go silent. After the `late-event` script the provider has been seen to deliver an hour late, so its measured horizon becomes an hour and new answers stay provisional that long; the checklist runs that script last.)*
+
 **Human test**
 
 1. `curl "$API/v1/coverage"`. *Expect:* one entry per lab source: what it emits, how it arrives, what it cannot see, its measured delay.
