@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
 )
 
 // Credentials answers which emitter a bearer token belongs to. It is loaded

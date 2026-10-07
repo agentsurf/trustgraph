@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/contract"
 )
 
 const tenant = "0199be00-0000-7000-8000-00000000ac3e"

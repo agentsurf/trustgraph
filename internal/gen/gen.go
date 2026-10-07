@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 // File is one generated file, relative to the language's output directory.

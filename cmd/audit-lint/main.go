@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

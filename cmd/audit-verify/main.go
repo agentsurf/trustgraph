@@ -10,9 +10,9 @@ import (
 	"io"
 	"os"
 
-	"trustgraph/internal/app"
-	"trustgraph/internal/seal"
-	"trustgraph/internal/verify"
+	"github.com/agentsurf/trustgraph/internal/app"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/verify"
 )
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr)) }
@@ -27,6 +27,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
 	segmentsDir := fs.String("segments-dir", "", "check a local copy of the segments in place of the evidence log")
 	keyFile := fs.String("public-key", "", "file holding the tenant's public key in hex (default: the key published in the anchor)")
+	dump := fs.Bool("dump", false, "after verifying, print every sealed event as a line of JSON instead of the summary")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: audit-verify --tenant <id> [flags]")
 		fs.PrintDefaults()
@@ -69,6 +70,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var lines [][]byte
+	if *dump {
+		opts.EachLine = func(_ string, line []byte) { lines = append(lines, append([]byte{}, line...)) }
+	}
 	report, err := verify.Run(ctx, opts)
 	if err != nil {
 		fmt.Fprintln(stderr, "audit-verify: could not complete:", err)
@@ -80,6 +85,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "verification FAILED for tenant %s: %s\n", report.Tenant, count(len(report.Problems), "problem", "problems"))
 		return 1
+	}
+	if *dump {
+		// Only what verified is printed: these lines are what was sealed.
+		for _, line := range lines {
+			fmt.Fprintf(stdout, "%s\n", line)
+		}
+		return 0
 	}
 	fmt.Fprintf(stdout, "tenant       %s\n", report.Tenant)
 	fmt.Fprintf(stdout, "checkpoints  %d, each signature valid and chained to the one before\n", report.Checkpoints)

@@ -37,12 +37,19 @@ class Draft:
     constructor that takes a class name.
     """
 
-    __slots__ = ("_data",)
+    __slots__ = ("_data", "_fail_closed")
 
-    def __init__(self, token: object, data: dict[str, Any]) -> None:
+    def __init__(self, token: object, data: dict[str, Any], fail_closed: bool = False) -> None:
         if token is not _TOKEN:
             raise TypeError("build a Draft with a generated class constructor")
         self._data = data
+        self._fail_closed = fail_closed
+
+    @property
+    def fail_closed(self) -> bool:
+        """Whether the class is fail-closed: the emit returns only once the
+        event is durably recorded, and raises if it cannot be."""
+        return self._fail_closed
 
     @property
     def event_class(self) -> str:
@@ -59,6 +66,7 @@ class Draft:
 def _draft(
     event_class: str,
     version: int,
+    fail_closed: bool,
     principal: Sequence[Principal],
     action: Optional[str],
     outcome: Outcome,
@@ -102,7 +110,7 @@ def _draft(
         checked = _fields.payload_ref("payload", payload)
         data["payload_ref"] = checked["ref"]
         data["payload_hash"] = checked["hash"]
-    return Draft(_TOKEN, data)
+    return Draft(_TOKEN, data, fail_closed)
 
 
 def _non_empty(name: str, value: object) -> str:

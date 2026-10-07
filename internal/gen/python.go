@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func pyType(f registry.Field) string {
@@ -79,10 +79,56 @@ from .core import Draft, PayloadRef, Principal, _draft
 		for _, f := range opt {
 			fmt.Fprintf(&b, "    if %s is not None:\n        ext[%s] = %s\n", f.Name, q(f.Name), pyCheck(f))
 		}
-		fmt.Fprintf(&b, "    return _draft(%s, %d, principal, action, outcome, resource, authority, payload, ext)\n\n", q(cls.Name), cls.Version)
+		fmt.Fprintf(&b, "    return _draft(%s, %d, %s, principal, action, outcome, resource, authority, payload, ext)\n\n", q(cls.Name), cls.Version, pyBool(cls.FailClosed))
 	}
 	fmt.Fprintf(&b, "\n__all__ = [%s]\n", strings.Join(quoteAll(names), ", "))
-	return []File{{"_contract.py", c.String()}, {"classes.py", b.String()}}
+
+	// One emitter method per class: build the event and emit it.
+	var m strings.Builder
+	m.WriteString(header("#", reg))
+	m.WriteString(`"""One emit method per registered class, mixed into the Emitter."""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Mapping, Optional, Sequence
+
+from . import classes
+from ._contract import Outcome
+from .core import Draft, PayloadRef, Principal
+
+
+class ClassMethods:
+    """Emit methods, one per class. Emitter provides emit."""
+
+    def emit(self, draft: Draft) -> None:
+        raise NotImplementedError
+`)
+	for _, cls := range reg.LatestAll() {
+		fn := snake(cls.Name)
+		req, opt := ordered(cls)
+		fmt.Fprintf(&m, "\n    def %s(\n        self,\n        *,\n        principal: Sequence[Principal],\n        outcome: Outcome,\n", fn)
+		args := []string{"principal=principal", "outcome=outcome"}
+		for _, f := range req {
+			fmt.Fprintf(&m, "        %s: %s,\n", f.Name, pyType(f))
+			args = append(args, f.Name+"="+f.Name)
+		}
+		m.WriteString("        action: Optional[str] = None,\n        resource: Optional[str] = None,\n        authority: Optional[str] = None,\n        payload: Optional[PayloadRef] = None,\n")
+		args = append(args, "action=action", "resource=resource", "authority=authority", "payload=payload")
+		for _, f := range opt {
+			fmt.Fprintf(&m, "        %s: Optional[%s] = None,\n", f.Name, pyType(f))
+			args = append(args, f.Name+"="+f.Name)
+		}
+		fmt.Fprintf(&m, "    ) -> None:\n        %s\n", pyDoc("Emit "+summary(cls)))
+		fmt.Fprintf(&m, "        self.emit(classes.%s(%s))\n", fn, strings.Join(args, ", "))
+	}
+	return []File{{"_contract.py", c.String()}, {"classes.py", b.String()}, {"_class_methods.py", m.String()}}
+}
+
+func pyBool(b bool) string {
+	if b {
+		return "True"
+	}
+	return "False"
 }
 
 func pyDoc(s string) string {

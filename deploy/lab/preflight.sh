@@ -7,24 +7,30 @@ problems=0
 ok() { say "ok    $*"; }
 bad() { fail "$*"; problems=$((problems + 1)); }
 
-for tool in auditd audit-verify audit-sample; do
+for tool in auditd auditcol audit-verify audit-sample; do
   if [ ! -x "$LAB_BIN/$tool" ]; then
-    bad "$tool is not in $LAB_BIN. In a bundle it ships in bin/; in the repository run: make build"
-  elif ! "$LAB_BIN/$tool" -h >/dev/null 2>&1 && [ "$tool" != audit-sample ]; then
+    bad "$tool is not in $LAB_BIN. In a bundle it ships in bin/; in the repository run: make build collector"
+  elif ! "$LAB_BIN/$tool" --help >/dev/null 2>&1 && [ "$tool" != audit-sample ]; then
     bad "$tool does not run on this machine (wrong operating system or architecture?)"
   else
     ok "$tool is present"
   fi
 done
+if [ -f "$COLLECTOR_CONFIG" ]; then ok "the collector's configuration is present"; else bad "the collector's configuration is missing: $COLLECTOR_CONFIG"; fi
 
 if command -v curl >/dev/null 2>&1; then ok "curl is installed"; else bad "curl is not installed"; fi
 
-if service_pid >/dev/null; then
-  bad "the lab is already running (pid $(service_pid)). Run down.sh first."
-elif port_in_use; then
-  bad "port $lab_port on $lab_host is already in use; change LAB_LISTEN in .env"
+if running_pid ingest >/dev/null || running_pid collector >/dev/null; then
+  bad "the lab is already running. Run down.sh first."
 else
-  ok "port $lab_port is free"
+  for pair in "ingest:$LAB_LISTEN:LAB_LISTEN" "the collector:$LAB_COLLECTOR:LAB_COLLECTOR"; do
+    name="${pair%%:*}"; rest="${pair#*:}"; addr="${rest%:*}"; setting="${rest##*:}"
+    if addr_in_use "$addr"; then
+      bad "$addr, for $name, is already in use; change $setting in .env"
+    else
+      ok "$addr is free for $name"
+    fi
+  done
 fi
 
 parent="$(dirname "$DATA_DIR")"

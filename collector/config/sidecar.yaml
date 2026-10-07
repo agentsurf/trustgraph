@@ -1,0 +1,71 @@
+# The audit collector as a sidecar: one beside a single service, on a machine
+# shared with others. It takes events from that service's SDK over OTLP on
+# localhost. Use the node agent where one collector can serve the machine.
+#
+# Set these in the environment:
+#   AUDITCOL_LISTEN                  where the SDK sends, such as 127.0.0.1:4318
+#   AUDITCOL_SPOOL_DIR               the durable queue; a volume that outlives the container
+#   AUDITCOL_QUEUE_SIZE              events the queue may hold before emits are refused
+#   AUDITCOL_INGEST                  the ingest gateway
+#   AUDITCOL_TOKEN                   this emitter's bearer token
+#   AUDITCOL_SIGNING_KEY_FILE        the key written by "auditd keygen"
+#   AUDITCOL_REIDENTIFY_PUBLIC_KEY   printed by "auditd tenant create"
+
+extensions:
+  file_storage:
+    directory: ${env:AUDITCOL_SPOOL_DIR}
+    create_directory: true
+    # A local acknowledgement means the event is on disk. Do not turn this off.
+    fsync: true
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: ${env:AUDITCOL_LISTEN}
+
+processors:
+  # An event that does not fit the contract is refused back to the SDK.
+  auditvalidate:
+    on_invalid: reject
+  auditredact:
+    public_key: ${env:AUDITCOL_REIDENTIFY_PUBLIC_KEY}
+
+exporters:
+  auditexport:
+    endpoint: ${env:AUDITCOL_INGEST}
+    token: ${env:AUDITCOL_TOKEN}
+    signing_key_file: ${env:AUDITCOL_SIGNING_KEY_FILE}
+    sending_queue:
+      storage: file_storage
+      sizer: items
+      queue_size: ${env:AUDITCOL_QUEUE_SIZE}
+      # When the queue is full a caller is told at once. A fail-closed emit
+      # then fails and the business action does not proceed.
+      block_on_overflow: false
+      num_consumers: 1
+      # Send as soon as there is anything to send; events that arrive while
+      # a batch is in flight go together in the next one.
+      batch:
+        flush_timeout: 200ms
+        sizer: items
+        min_size: 1
+        max_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 200ms
+      max_interval: 5s
+      # Never give up on an audit event.
+      max_elapsed_time: 0
+
+service:
+  extensions: [file_storage]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    # No batch processor here: it would acknowledge before the event is on disk.
+    logs:
+      receivers: [otlp]
+      processors: [auditvalidate, auditredact]
+      exporters: [auditexport]

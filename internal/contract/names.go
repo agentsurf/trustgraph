@@ -24,6 +24,9 @@ const (
 	FieldPayloadRef      = "payload_ref"
 	FieldPayloadHash     = "payload_hash"
 	FieldRedactions      = "redactions"
+	// FieldEmitterSignature is added by the collector, after redaction. It
+	// shows which enrolled emitter authored the event.
+	FieldEmitterSignature = "emitter_signature"
 )
 
 // Core fields stamped at ingest. An emitter must not set them.
@@ -51,7 +54,7 @@ var (
 		FieldEmitterInstance, FieldEmitterSeq, FieldEventTime, FieldPrincipal,
 		FieldAction, FieldOutcome, FieldResource, FieldAuthority,
 		FieldCorrelation, FieldExtension, FieldPayloadRef, FieldPayloadHash,
-		FieldRedactions,
+		FieldRedactions, FieldEmitterSignature,
 	}
 	IngestFields = []string{
 		FieldSourceClass, FieldRetentionClass, FieldFailClosed,
@@ -81,6 +84,8 @@ const (
 	OTLPAttrPayloadRef   = "audit.payload_ref"
 	OTLPAttrPayloadHash  = "audit.payload_hash"
 	OTLPAttrRedactions   = "audit.redactions"
+	OTLPAttrSigKeyID     = "audit.sig_key_id"
+	OTLPAttrSig          = "audit.sig"
 
 	OTLPResourceSourceID        = "service.name"
 	OTLPResourceEmitterInstance = "service.instance.id"
@@ -90,7 +95,7 @@ var OTLPNames = []string{
 	OTLPAttrID, OTLPAttrClassVersion, OTLPAttrTenant, OTLPAttrSeq,
 	OTLPAttrPrincipal, OTLPAttrAction, OTLPAttrOutcome, OTLPAttrResource,
 	OTLPAttrAuthority, OTLPAttrChainID, OTLPAttrRequestID, OTLPAttrPayloadRef,
-	OTLPAttrPayloadHash, OTLPAttrRedactions, OTLPResourceSourceID,
+	OTLPAttrPayloadHash, OTLPAttrRedactions, OTLPAttrSigKeyID, OTLPAttrSig, OTLPResourceSourceID,
 	OTLPResourceEmitterInstance,
 }
 
@@ -116,6 +121,18 @@ var CloudEventsNames = map[string]string{
 	FieldResource:  "subject",
 	FieldExtension: "data",
 }
+
+// Fields of the emitter_signature object and of a redaction envelope.
+const (
+	SigKeyID = "key_id"
+	SigValue = "sig"
+
+	EnvelopeAlg   = "enc"
+	EnvelopeKeyID = "key_id"
+	EnvelopeData  = "ct"
+	// EnvelopeAlgorithm is the one algorithm a redaction envelope may name.
+	EnvelopeAlgorithm = "x25519-xsalsa20-poly1305"
+)
 
 // PayloadHashPrefix starts every payload hash; lowercase hex follows.
 const PayloadHashPrefix = "sha256:"

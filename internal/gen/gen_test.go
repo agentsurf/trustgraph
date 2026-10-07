@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func load(t *testing.T) *registry.Registry {

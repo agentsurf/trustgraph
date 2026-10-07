@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
-	"trustgraph/internal/testkit"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/testkit"
 )
 
 func TestOpenRefusals(t *testing.T) {

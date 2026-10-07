@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/segment"
 )
 
 // CheckpointVersion is the format version written into every checkpoint.

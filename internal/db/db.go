@@ -17,7 +17,7 @@ import (
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 
-	"trustgraph/migrations"
+	"github.com/agentsurf/trustgraph/migrations"
 )
 
 const (

@@ -26,7 +26,7 @@ export function auditDrop(p: AuditDropParams): Draft {
   ext["last_seq"] = fields.integer("last_seq", p.last_seq);
   ext["count"] = fields.integer("count", p.count);
   ext["reason"] = fields.enumOf("reason", p.reason, ["spool_full", "collector_unavailable"]);
-  return makeDraft("audit.drop", 1, p, ext);
+  return makeDraft("audit.drop", 1, false, p, ext);
 }
 
 /** Fields of audit.export v1. */
@@ -46,7 +46,7 @@ export function auditExport(p: AuditExportParams): Draft {
   ext["format"] = fields.enumOf("format", p.format, ["jsonl", "ocsf", "pack"]);
   ext["with_proofs"] = fields.boolean("with_proofs", p.with_proofs);
   if (p.destination !== undefined) ext["destination"] = fields.string("destination", p.destination);
-  return makeDraft("audit.export", 1, p, ext);
+  return makeDraft("audit.export", 1, true, p, ext);
 }
 
 /** Fields of audit.hold v1. */
@@ -65,7 +65,7 @@ export function auditHold(p: AuditHoldParams): Draft {
   ext["operation"] = fields.enumOf("operation", p.operation, ["placed", "released"]);
   ext["scope"] = fields.object("scope", p.scope);
   if (p.reason !== undefined) ext["reason"] = fields.string("reason", p.reason);
-  return makeDraft("audit.hold", 1, p, ext);
+  return makeDraft("audit.hold", 1, true, p, ext);
 }
 
 /** Fields of audit.query v1. */
@@ -87,7 +87,7 @@ export function auditQuery(p: AuditQueryParams): Draft {
   ext["scope"] = fields.object("scope", p.scope);
   if (p.question !== undefined) ext["question"] = fields.string("question", p.question);
   if (p.as_of !== undefined) ext["as_of"] = fields.timestamp("as_of", p.as_of);
-  return makeDraft("audit.query", 1, p, ext);
+  return makeDraft("audit.query", 1, true, p, ext);
 }
 
 /** Fields of audit.refusal v1. */
@@ -113,7 +113,7 @@ export function auditRefusal(p: AuditRefusalParams): Draft {
   if (p.refused_seq !== undefined) ext["refused_seq"] = fields.integer("refused_seq", p.refused_seq);
   if (p.refused_id !== undefined) ext["refused_id"] = fields.string("refused_id", p.refused_id);
   if (p.detail !== undefined) ext["detail"] = fields.string("detail", p.detail);
-  return makeDraft("audit.refusal", 1, p, ext);
+  return makeDraft("audit.refusal", 1, false, p, ext);
 }
 
 /** Fields of audit.reidentify v1. */
@@ -134,7 +134,7 @@ export function auditReidentify(p: AuditReidentifyParams): Draft {
   ext["field"] = fields.string("field", p.field);
   ext["reason"] = fields.string("reason", p.reason);
   if (p.approver !== undefined) ext["approver"] = fields.string("approver", p.approver);
-  return makeDraft("audit.reidentify", 1, p, ext);
+  return makeDraft("audit.reidentify", 1, true, p, ext);
 }
 
 /** Fields of audit.staff_access v1. */
@@ -152,7 +152,7 @@ export function auditStaffAccess(p: AuditStaffAccessParams): Draft {
   ext["scope"] = fields.object("scope", p.scope);
   ext["reason"] = fields.string("reason", p.reason);
   if (p.ticket !== undefined) ext["ticket"] = fields.string("ticket", p.ticket);
-  return makeDraft("audit.staff_access", 1, p, ext);
+  return makeDraft("audit.staff_access", 1, true, p, ext);
 }
 
 /** Fields of audit.tombstone v1. */
@@ -174,7 +174,7 @@ export function auditTombstone(p: AuditTombstoneParams): Draft {
   ext["rule"] = fields.string("rule", p.rule);
   ext["rule_version"] = fields.integer("rule_version", p.rule_version);
   ext["event_count"] = fields.integer("event_count", p.event_count);
-  return makeDraft("audit.tombstone", 1, p, ext);
+  return makeDraft("audit.tombstone", 1, true, p, ext);
 }
 
 /** Fields of emitter.heartbeat v1. */
@@ -193,7 +193,7 @@ export function emitterHeartbeat(p: EmitterHeartbeatParams): Draft {
   ext["last_seq"] = fields.object("last_seq", p.last_seq);
   ext["state"] = fields.enumOf("state", p.state, ["running", "final"]);
   if (p.dropped !== undefined) ext["dropped"] = fields.integer("dropped", p.dropped);
-  return makeDraft("emitter.heartbeat", 1, p, ext);
+  return makeDraft("emitter.heartbeat", 1, false, p, ext);
 }
 
 /** Fields of resolution.override v1. */
@@ -220,7 +220,7 @@ export function resolutionOverride(p: ResolutionOverrideParams): Draft {
   if (p.valid_from !== undefined) ext["valid_from"] = fields.timestamp("valid_from", p.valid_from);
   if (p.valid_to !== undefined) ext["valid_to"] = fields.timestamp("valid_to", p.valid_to);
   if (p.supersedes !== undefined) ext["supersedes"] = fields.string("supersedes", p.supersedes);
-  return makeDraft("resolution.override", 1, p, ext);
+  return makeDraft("resolution.override", 1, true, p, ext);
 }
 
 /** Fields of sample.action v1. */
@@ -236,7 +236,7 @@ export function sampleAction(p: SampleActionParams): Draft {
   ext["operation"] = fields.string("operation", p.operation);
   if (p.amount !== undefined) ext["amount"] = fields.number("amount", p.amount);
   if (p.note !== undefined) ext["note"] = fields.string("note", p.note);
-  return makeDraft("sample.action", 1, p, ext);
+  return makeDraft("sample.action", 1, true, p, ext);
 }
 
 /** Fields of sample.view v1. */
@@ -248,5 +248,5 @@ export interface SampleViewParams extends CoreParams {
 export function sampleView(p: SampleViewParams): Draft {
   const ext: Record<string, unknown> = {};
   ext["page"] = fields.string("page", p.page);
-  return makeDraft("sample.view", 1, p, ext);
+  return makeDraft("sample.view", 1, false, p, ext);
 }

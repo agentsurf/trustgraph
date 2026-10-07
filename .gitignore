@@ -13,3 +13,4 @@ deploy/lab/data/
 deploy/lab/bin/
 /dist/
 trustgraph-data/
+/collector/build/

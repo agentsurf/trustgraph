@@ -15,24 +15,41 @@ import (
 	"time"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/ingest"
-	"trustgraph/sdk/go/audit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/otlpjson"
+	"github.com/agentsurf/trustgraph/sdk/go/audit"
 )
+
+const usage = `usage: audit-sample <command> [flags]
+
+  emit    build events with the SDK and hand them to the local collector,
+          as a service would
+  lines   print events as lines of JSON, for a service that writes its audit
+          events to a file the collector reads
+  send    post events straight to the ingest gateway (needs --direct)
+
+Run "audit-sample <command> -h" for a command's flags.
+`
 
 func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "emit" {
+		return emit(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "lines" {
+		return lines(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "send" {
-		fmt.Fprintln(stderr, "usage: audit-sample send --direct [flags]")
+		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	fs := flag.NewFlagSet("audit-sample send", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	direct := fs.Bool("direct", false, "post straight to the ingest gateway (the collector path arrives at stage 2)")
+	direct := fs.Bool("direct", false, "post straight to the ingest gateway, bypassing the collector")
 	endpoint := fs.String("endpoint", envOr("TRUSTGRAPH_ENDPOINT", "http://127.0.0.1:4318"), "ingest gateway address [TRUSTGRAPH_ENDPOINT]")
 	token := fs.String("token", os.Getenv("TRUSTGRAPH_TOKEN"), "emitter bearer token [TRUSTGRAPH_TOKEN]")
 	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
@@ -48,7 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case !*direct:
-		fmt.Fprintln(stderr, "audit-sample: the collector path arrives at stage 2; pass --direct")
+		fmt.Fprintln(stderr, "audit-sample: send posts straight to ingest and needs --direct; use emit to go through the collector")
 		return 2
 	case *token == "" || *tenant == "":
 		fmt.Fprintln(stderr, "audit-sample: --token and --tenant are required (or TRUSTGRAPH_TOKEN and TRUSTGRAPH_TENANT)")
@@ -131,7 +148,7 @@ func post(ctx context.Context, endpoint, token string, events []map[string]any, 
 	contentType := "application/x-protobuf"
 	if asJSON {
 		contentType = "application/json"
-		body, err = protojson.Marshal(req)
+		body, err = otlpjson.EncodeRequest(req)
 	} else {
 		body, err = proto.Marshal(req)
 	}
@@ -153,11 +170,11 @@ func post(ctx context.Context, endpoint, token string, events []map[string]any, 
 	if resp.StatusCode != http.StatusOK {
 		return 0, 0, "", fmt.Errorf("ingest answered %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
-	var out collogspb.ExportLogsServiceResponse
+	out := &collogspb.ExportLogsServiceResponse{}
 	if asJSON {
-		err = protojson.Unmarshal(raw, &out)
+		out, err = otlpjson.DecodeResponse(raw)
 	} else {
-		err = proto.Unmarshal(raw, &out)
+		err = proto.Unmarshal(raw, out)
 	}
 	if err != nil {
 		return 0, 0, "", fmt.Errorf("ingest's answer could not be read: %w", err)
@@ -171,4 +188,116 @@ func envOr(name, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// emit is the path a real service takes: the SDK builds each event and hands
+// it to the local collector.
+func emit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("audit-sample emit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	class := fs.String("class", "sample.action", "class to emit: sample.action (fail-closed) or sample.view (fail-open)")
+	count := fs.Int("count", 1, "number of events")
+	collector := fs.String("collector", envOr("TRUSTGRAPH_COLLECTOR", "http://127.0.0.1:4318"), "the local collector [TRUSTGRAPH_COLLECTOR]")
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
+	note := fs.String("note", "", "a sensitive value to put in sample.action's note field; the collector encrypts it")
+	instance := fs.String("instance", "", "emitter instance name (default: a new one per run)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *class != "sample.action" && *class != "sample.view" {
+		fmt.Fprintln(stderr, "audit-sample: --class must be sample.action or sample.view")
+		return 2
+	}
+	if *count < 1 {
+		fmt.Fprintln(stderr, "audit-sample: --count must be at least 1")
+		return 2
+	}
+	em, err := audit.NewEmitter(audit.Config{
+		Tenant: *tenant, SourceID: "audit-sample", Endpoint: *collector, Instance: *instance,
+		HeartbeatInterval: -1, // one final heartbeat at the end is enough for a short run
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "audit-sample:", err)
+		return 2
+	}
+	who := []audit.Principal{{Kind: "human", ID: "alice@example.test", System: "okta"}, {Kind: "service", ID: "audit-sample"}}
+	// One chain for the run, as one piece of work would have.
+	ctx = audit.WithCorrelation(ctx, audit.NewChain())
+	recorded, ran := 0, 0
+	for i := 0; i < *count; i++ {
+		if *class == "sample.view" {
+			em.SampleView(ctx, audit.SampleViewParams{Core: audit.Core{Principal: who, Outcome: "succeeded"}, Page: fmt.Sprintf("/accounts/%d", i)})
+			continue
+		}
+		p := audit.SampleActionParams{
+			Core:      audit.Core{Principal: who, Outcome: "attempted", Resource: fmt.Sprintf("account-%d", i), Authority: "grant-sample"},
+			Operation: "transfer",
+		}
+		if *note != "" {
+			p.Note = note
+		}
+		// Fail-closed: record first, and act only if the record is safe.
+		if err := em.SampleAction(ctx, p); err != nil {
+			fmt.Fprintf(stderr, "audit-sample: %v\n", err)
+			fmt.Fprintln(stdout, "the business action did NOT run")
+			break
+		}
+		recorded++
+		ran++
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	closeErr := em.Close(closeCtx)
+	if *class == "sample.view" {
+		fmt.Fprintf(stdout, "handed off %d fail-open events, dropped %d\n", int64(*count)-em.Dropped(), em.Dropped())
+		return 0
+	}
+	fmt.Fprintf(stdout, "recorded %d of %d fail-closed events; the business action ran %d times\n", recorded, *count, ran)
+	if recorded < *count {
+		return 1
+	}
+	if closeErr != nil {
+		fmt.Fprintln(stderr, "audit-sample:", closeErr)
+	}
+	return 0
+}
+
+// lines prints events as one line of JSON each: the stdout convention.
+func lines(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("audit-sample lines", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	count := fs.Int("count", 1, "number of lines")
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
+	instance := fs.String("instance", "", "emitter instance name (default: a new one per run)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *tenant == "" || *count < 1 {
+		fmt.Fprintln(stderr, "audit-sample: lines needs --tenant (or TRUSTGRAPH_TENANT) and a --count of at least 1")
+		return 2
+	}
+	if *instance == "" {
+		*instance = "sample-lines-" + contract.NewUUIDv7(time.Now())[24:]
+	}
+	events, err := build(*tenant, *instance, *count, "")
+	if err != nil {
+		fmt.Fprintln(stderr, "audit-sample:", err)
+		return 1
+	}
+	for _, ev := range events {
+		ev[contract.FieldSourceID] = "audit-sample-lines"
+		line, err := contract.Canonicalize(ev)
+		if err != nil {
+			fmt.Fprintln(stderr, "audit-sample:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s\n", line)
+	}
+	return 0
 }

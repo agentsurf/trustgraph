@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func tsType(f registry.Field) string {
@@ -69,9 +69,26 @@ import type { CoreParams, Draft, PayloadRef } from "./core.ts";
 		for _, f := range opt {
 			fmt.Fprintf(&b, "  if (p.%s !== undefined) ext[%s] = %s;\n", f.Name, q(f.Name), tsCheck(f))
 		}
-		fmt.Fprintf(&b, "  return makeDraft(%s, %d, p, ext);\n}\n", q(cls.Name), cls.Version)
+		fmt.Fprintf(&b, "  return makeDraft(%s, %d, %t, p, ext);\n}\n", q(cls.Name), cls.Version, cls.FailClosed)
 	}
-	return []File{{"contract.gen.ts", c.String()}, {"classes.gen.ts", b.String()}}
+
+	// One emitter method per class: build the event and emit it.
+	var m strings.Builder
+	m.WriteString(header("//", reg))
+	m.WriteString(`// One emit method per registered class, inherited by the Emitter.
+
+import * as classes from "./classes.gen.ts";
+import type { Draft } from "./core.ts";
+
+export abstract class ClassMethods {
+  abstract emit(draft: Draft): Promise<void>;
+`)
+	for _, cls := range reg.LatestAll() {
+		fmt.Fprintf(&m, "\n  /** Emit %s */\n  %s(p: classes.%sParams): Promise<void> {\n    return this.emit(classes.%s(p));\n  }\n",
+			strings.ReplaceAll(summary(cls), "*/", "* /"), camel(cls.Name), pascal(cls.Name), camel(cls.Name))
+	}
+	m.WriteString("}\n")
+	return []File{{"contract.gen.ts", c.String()}, {"classes.gen.ts", b.String()}, {"class-methods.gen.ts", m.String()}}
 }
 
 func tsDoc(s string) string {

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
-	"trustgraph/internal/testkit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/testkit"
 )
 
 func TestControlPlane(t *testing.T) {
@@ -41,21 +41,21 @@ func TestControlPlane(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		e1, token1, err := control.CreateEmitter(ctx, d, acme.ID, "collector-1")
+		e1, token1, err := control.CreateEmitter(ctx, d, acme.ID, "collector-1", "")
 		if err != nil || !strings.HasPrefix(token1, "tge_") || len(token1) != 68 {
 			t.Fatalf("%+v %q %v", e1, token1, err)
 		}
 		if e1.TokenHash != control.HashToken(token1) || strings.Contains(e1.TokenHash, token1) {
 			t.Fatal("the stored hash must be of the token and must not hold it")
 		}
-		_, token2, _ := control.CreateEmitter(ctx, d, beta.ID, "collector-1")
+		_, token2, _ := control.CreateEmitter(ctx, d, beta.ID, "collector-1", "")
 		if token1 == token2 {
 			t.Fatal("tokens repeat")
 		}
-		if _, _, err := control.CreateEmitter(ctx, d, "0199be00-0000-7000-8000-000000000000", "x"); !errors.Is(err, control.ErrNotFound) {
+		if _, _, err := control.CreateEmitter(ctx, d, "0199be00-0000-7000-8000-000000000000", "x", ""); !errors.Is(err, control.ErrNotFound) {
 			t.Fatalf("emitter for an unknown tenant: %v", err)
 		}
-		if _, _, err := control.CreateEmitter(ctx, d, acme.ID, "Bad Name"); err == nil {
+		if _, _, err := control.CreateEmitter(ctx, d, acme.ID, "Bad Name", ""); err == nil {
 			t.Fatal("bad emitter name accepted")
 		}
 

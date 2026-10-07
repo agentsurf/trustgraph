@@ -3,17 +3,8 @@
 # from nothing. Collected log bundles are kept.
 . "$(dirname "$0")/lib.sh"
 
-if pid="$(service_pid)"; then
-  kill "$pid" 2>/dev/null || true
-  for _ in $(seq 1 100); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -9 "$pid" 2>/dev/null || true
-    say "the service did not stop when asked and was killed"
-  fi
-fi
+stop_program collector TERM
+stop_program ingest TERM
 
 # Evidence files are read-only by design; make them removable first.
 if [ -d "$DATA_DIR" ]; then
@@ -21,12 +12,13 @@ if [ -d "$DATA_DIR" ]; then
   rm -rf "$DATA_DIR"
 fi
 rm -rf "$RUN_DIR"
-rm -f "$LAB_ENV_OUT" "$SERVICE_LOG"
+rm -f "$LAB_ENV_OUT" "$(log_file ingest)" "$(log_file collector)"
 
 left=""
 [ -e "$DATA_DIR" ] && left="$left $DATA_DIR"
 [ -e "$LAB_ENV_OUT" ] && left="$left $LAB_ENV_OUT"
-if port_in_use; then left="$left port:$lab_port"; fi
+if addr_in_use "$LAB_LISTEN"; then left="$left $LAB_LISTEN"; fi
+if addr_in_use "$LAB_COLLECTOR"; then left="$left $LAB_COLLECTOR"; fi
 if [ -n "$left" ]; then
   fail "still present:$left"
   exit 1

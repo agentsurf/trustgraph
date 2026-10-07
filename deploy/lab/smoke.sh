@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Proves the deployment end to end before any human test: events go in, a
-# signed checkpoint comes out, and the verifier accepts it. Under two minutes.
+# Proves the deployment end to end before any human test: an event goes from
+# the SDK through the collector to ingest, a signed checkpoint comes out, and
+# the verifier accepts it. Under two minutes.
 . "$(dirname "$0")/lib.sh"
 
 if [ ! -f "$LAB_ENV_OUT" ]; then
@@ -24,25 +25,40 @@ step() {
   fi
 }
 
-# Wait until everything accepted so far is sealed and verifies.
-sealed() {
-  local out
+# The number of sealed events, or nothing before the first checkpoint.
+events() { ("$LAB_BIN/audit-verify" 2>/dev/null || true) | sed -n 's/^events  *\([0-9]*\) sealed.*/\1/p'; }
+
+# Wait until at least $1 events are sealed, nothing is waiting, and the
+# verifier passes.
+sealed_at_least() {
+  local out n
   for _ in $(seq 1 150); do
     if out="$("$LAB_BIN/audit-verify" 2>&1)" && ! printf '%s' "$out" | grep -q 'not sealed'; then
-      printf '%s\n' "$out"
-      return 0
+      n="$(printf '%s\n' "$out" | sed -n 's/^events  *\([0-9]*\) sealed.*/\1/p')"
+      if [ "${n:-0}" -ge "$1" ]; then
+        printf '%s\n' "$out"
+        return 0
+      fi
     fi
     sleep 0.2
   done
-  printf '%s\n' "$out"
+  printf '%s\n' "${out:-}"
   return 1
 }
 
-step "service is healthy" "ok" curl --silent --fail --max-time 2 "$TRUSTGRAPH_ENDPOINT/healthz"
-step "ten events are acknowledged" "accepted 10, rejected 0" "$LAB_BIN/audit-sample" send --direct --count 10
-step "they are sealed and the verifier passes" "verification passed" sealed
+before="$(events)"
+before="${before:-0}"
+
+step "ingest is healthy" "ok" curl --silent --fail --max-time 2 "$TRUSTGRAPH_ENDPOINT/healthz"
+step "the collector is running" "collector    running" "$LAB_DIR/ctl.sh" status
+step "three fail-closed events are recorded through the collector" "recorded 3 of 3" "$LAB_BIN/audit-sample" emit --class sample.action --count 3 --note "smoke secret"
+step "four fail-open events are handed off" "dropped 0" "$LAB_BIN/audit-sample" emit --class sample.view --count 4
+# 3 + 4, and a final heartbeat from each of the two runs.
+step "they are sealed and the verifier passes" "verification passed" sealed_at_least $((before + 9))
+step "ten events posted straight to ingest are acknowledged" "accepted 10, rejected 0" "$LAB_BIN/audit-sample" send --direct --count 10
 step "an unregistered class is refused with a reason" "is not a registered class" "$LAB_BIN/audit-sample" send --direct --count 1 --raw-class made.up.thing
-step "the refusal is recorded and sealed" "verification passed" sealed
+# 10, and the refusal record.
+step "the refusal is recorded and sealed" "verification passed" sealed_at_least $((before + 20))
 step "a wrong credential is refused" "401" env TRUSTGRAPH_TOKEN=tge_wrong "$LAB_BIN/audit-sample" send --direct --count 1
 
 if [ "$failures" -gt 0 ]; then

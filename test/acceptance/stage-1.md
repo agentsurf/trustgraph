@@ -12,7 +12,7 @@
 | 1 | `audit-verify --tenant $TENANT` and note the `events` number | `verification passed`. Call the number N |
 | 2 | `audit-sample send --direct --count 10` | `sent 10, accepted 10, rejected 0` |
 | 3 | `find $TRUSTGRAPH_DATA_DIR/evidence/t/$TENANT/seg -name '*.jsonl.zst'` | Files under `seg/control/` and under `seg/execution/`, in year/month/day/hour folders |
-| 4 | Optional, needs `zstd`: `zstd -dc <one of those files> \| head -n 1` | One line of JSON holding `"class"`, `"receipt_time"`, `"source_class":"observed"` and `"retention_class"` |
+| 4 | `audit-verify --tenant $TENANT --dump \| tail -n 1` | One line of JSON holding `"class"`, `"receipt_time"`, `"source_class":"observed"` and `"retention_class"` |
 | 5 | Wait five seconds. `ls $TRUSTGRAPH_DATA_DIR/evidence/t/$TENANT/ckpt/ $TRUSTGRAPH_DATA_DIR/anchor/t/$TENANT/ckpt/` | The same numbered `.json` checkpoint files in both folders |
 | 6 | `cmp` the newest checkpoint in the two folders | No output: the copies are identical |
 | 7 | `audit-verify --tenant $TENANT` | `verification passed`. `events` is N + 10. No `not sealed` line |
@@ -23,7 +23,7 @@
 | 12 | Wait five seconds. `audit-verify --tenant $TENANT` | `verification passed`. `events` is N + 11: the extra one is the refusal record |
 | 13 | `TRUSTGRAPH_TOKEN=tge_wrong audit-sample send --direct --count 1` | Exit 1. The message holds `401` |
 | 14 | `audit-verify --tenant $OTHER_TENANT` | Exit 1. `no checkpoints for tenant`: the other tenant's log is empty and separate |
-| 15 | In `deploy/lab/`: stop and start the service without removing data: `kill $(cat run/auditd.pid)`, wait two seconds, `./up.sh`. Then `audit-sample send --direct --count 2`, wait five seconds, `audit-verify --tenant $TENANT` | `up.sh` says `lab: up`. `verification passed`. `events` is N + 13 |
+| 15 | In `deploy/lab/`: stop and start the service without removing data: `./ctl.sh ingest stop`, then `./ctl.sh ingest start`. Then `audit-sample send --direct --count 2`, wait five seconds, `audit-verify --tenant $TENANT` | `ingest: stopped`, then `ingest: started`. `verification passed`. `events` is N + 13 |
 | 16 | Last, because it damages the lab: `f=$(find $TRUSTGRAPH_DATA_DIR/evidence/t/$TENANT/seg -name '*.jsonl.zst' \| head -n 1); rm -f $f; audit-verify --tenant $TENANT` | Exit 1. A `FAIL` line says that segment `is missing` and names the checkpoint that sealed it |
 | 17 | `./down.sh` | `lab: nothing left` |
 

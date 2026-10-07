@@ -25,7 +25,9 @@ export TRUSTGRAPH_TENANT=<tenant_id> TRUSTGRAPH_TOKEN=<token>
 ./bin/audit-verify --tenant $TRUSTGRAPH_TENANT
 ```
 
-For a guided run with a clean start and teardown, use the lab in `deploy/lab/`: `preflight.sh`, `up.sh`, `seed.sh`, `smoke.sh`, `down.sh`.
+That posts straight to ingest. A real service uses an SDK, which hands each event to the local collector; see `collector/README.md`.
+
+For a guided run with both, a clean start and a teardown, use the lab in `deploy/lab/`: `preflight.sh`, `up.sh`, `seed.sh`, `smoke.sh`, `down.sh`.
 
 **Production settings.** Each is a flag and an environment variable.
 
@@ -42,6 +44,7 @@ In production run `auditd ingest` and `auditd sealer` as separate processes. Ing
 
 ```sh
 make build     # the binaries, in bin/
+make collector # the audit collector, bin/auditcol
 make gen       # regenerate SDK constructors from registry/
 make check     # everything a change must pass
 make bundle    # the lab bundle for outside testers, in dist/
@@ -55,8 +58,9 @@ make bundle    # the lab bundle for outside testers, in dist/
 | `docs/spec/` | The frozen contracts and the hash test vectors |
 | `migrations/` | The database schema, for SQLite and PostgreSQL |
 | `cmd/` | `auditd`, `audit-verify`, `audit-sample`, `audit-lint`, `audit-gen` |
+| `collector/` | The audit collector: its components, build manifest and configurations |
 | `internal/` | Contract, registry, object store, segments, ingest, sealer, verifier |
-| `sdk/` | Python, TypeScript and Go SDKs |
+| `sdk/` | Python, TypeScript and Go SDKs: class constructors and the emitter |
 | `deploy/lab/` | The lab: one binary and a few scripts |
 | `test/acceptance/` | Human test checklists, one per stage |
 | `test/e2e/` | Tests that run the built binaries as separate processes |
@@ -67,7 +71,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | --- | --- | --- |
 | 0 | Frozen contracts, registry, lint and code generation | Done |
 | 1 | Ingest, evidence log, sealer, verifier | Done |
-| 2 | Collector distribution, Python and TypeScript SDKs | |
+| 2 | Collector distribution, Python and TypeScript SDKs | Done |
 | 3 | Completeness accounting, fault suite | |
 | 4 | Hot index, audited reads, export | |
 | 5 | Agent pack, first chain | |

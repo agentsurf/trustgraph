@@ -145,14 +145,16 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 
 **Human test**
 
-1. Run `audit-sample emit --class agent.tool.call` (fail-closed). *Expect:* returns in milliseconds; the event is visible in a segment after the next batch.
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-2.md`. The agent classes arrive at stage 5, so the lab uses `sample.action`, which is fail-closed, and `sample.view`, which is fail-open.)*
+
+1. Run `audit-sample emit --class sample.action`. *Expect:* returns in milliseconds; the event is sealed after the next batch.
 2. Stop ingest. Emit five fail-closed events. *Expect:* all five return successfully, because the local write succeeded.
 3. `kill -9` the collector. Start it. Start ingest. *Expect:* all five events arrive, none twice after sealing.
-4. Stop the collector. Emit one fail-closed event. *Expect:* the SDK raises a clear error and the sample's "business action" does not run.
-5. With the collector still stopped, emit one fail-open event. *Expect:* returns normally; the SDK's drop counter reads 1.
-6. Emit an event with a value in a sensitive field. Download the segment. *Expect:* the field is encrypted or a reference, never the clear value.
-7. Change the emitter key in the collector config to an unenrolled one and emit. *Expect:* ingest refuses the batch; the collector keeps it spooled.
-8. Write a valid structured line to the sample service's stdout. *Expect:* it appears as a classed event with source class observed.
+4. Stop the collector. Emit one fail-closed event. *Expect:* the SDK raises a clear error and the sample's business action does not run.
+5. With the collector still stopped, emit fail-open events. *Expect:* returns normally; the drop count equals the number sent.
+6. Emit an event with a value in a sensitive field. Read the sealed events. *Expect:* the field is an encrypted envelope, never the clear value.
+7. Give the collector a signing key that is not enrolled and emit. *Expect:* ingest refuses the batch; the collector keeps it spooled, and delivers it once the enrolled key is back.
+8. Append a valid structured line to the file the collector reads. *Expect:* it appears as a classed event with source class observed.
 
 ### Stage 3. Completeness and the fault suite (M3)
 
@@ -419,7 +421,7 @@ The aim is that someone who has never seen the code gets the same system, in the
 | Rule | Why |
 | --- | --- |
 | One versioned bundle per stage, with checksums | Testers know exactly what they ran, and a report names a version |
-| One binary, `auditd`, runs every role with SQLite and local directories | Nothing to install, so the test covers the product and not the tester's setup |
+| One binary, `auditd`, runs every service role with SQLite and local directories. The collector is a second binary in the same bundle | Nothing to install, so the test covers the product and not the tester's setup |
 | No source, no build tools, no container runtime, no cloud account | The same reason |
 | A preflight script that refuses to start on a bad machine | Environment problems fail in the first minute with a clear reason |
 | One command up, one command down, and down removes everything | Every run starts from nothing. No state leaks between testers |
@@ -436,7 +438,8 @@ deploy/lab/
   .env.example            port, data directory, lab timings
   preflight.sh            checks the machine
   up.sh  down.sh          start with a health check; stop and remove all data
-  seed.sh                 tenants and an emitter credential; writes lab.env
+  seed.sh                 tenants, credentials and the collector's key; writes lab.env
+  ctl.sh                  start, stop or kill ingest or the collector
   smoke.sh                end-to-end check, under two minutes
   collect-logs.sh         bundles state and logs for a defect report
   selftest.sh             runs all of the above twice from clean; part of `make check`
@@ -456,6 +459,7 @@ test/acceptance/
 | `data/trustgraph.db`, SQLite | PostgreSQL | 1 |
 | `auditd all` | Ingest, sealer and later roles as separate services | 1 |
 | `audit-sample` | A customer's service | 1 |
+| `auditcol`, the audit collector | The collector beside the customer's services | 2 |
 
 **Lab assumptions, where the design still has open decisions.** The service owns the evidence store and a second directory plays the customer's anchor. The fail-closed defaults are the proposed set. When those decisions are made, update the lab to match and note it in the release.
 
@@ -467,7 +471,7 @@ test/acceptance/
 | --- | --- |
 | Operating system | macOS or Linux, on the architecture the bundle was built for |
 | Disk | 1 GB free |
-| Free port | One, set in `.env` (default 4318) |
+| Free ports | Two, set in `.env` (defaults 4318 for the collector, 4319 for ingest) |
 | Network | None |
 | Tools | `bash`, `curl`, `tar`. Nothing else |
 
@@ -488,7 +492,7 @@ test/acceptance/
 **C. Start and seed**
 
 7. Run `./up.sh`. *Expect:* the lab version, the lab timings, `service healthy` and `lab: up`. If the service is not healthy the script stops and prints the end of its log.
-8. Run `./seed.sh`. *Expect:* the tenant ids and `lab: seeded`. Running it twice changes nothing.
+8. Run `./seed.sh`. *Expect:* the tenant ids, the collector running, and `lab: seeded`. Running it twice changes nothing.
 9. Load the values: `source lab.env`.
 
 **D. Prove the deployment before testing the product**

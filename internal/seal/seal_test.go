@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/db"
-	"trustgraph/internal/seal"
-	"trustgraph/internal/segment"
-	"trustgraph/internal/testkit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/testkit"
 )
 
 var ctx = context.Background()

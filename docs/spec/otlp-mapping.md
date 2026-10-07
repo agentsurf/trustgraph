@@ -23,6 +23,7 @@ Events travel as OTLP, one log record per event, from SDK to collector and from 
 | `extension` | Body, as a map |
 | `payload_ref`, `payload_hash` | Attributes `audit.payload_ref`, `audit.payload_hash` |
 | `redactions` | Attribute `audit.redactions` (list of strings) |
+| `emitter_signature.key_id`, `emitter_signature.sig` | Attributes `audit.sig_key_id`, `audit.sig` |
 
 Rules:
 

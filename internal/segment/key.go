@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/contract"
 )
 
 const suffix = ".jsonl.zst"

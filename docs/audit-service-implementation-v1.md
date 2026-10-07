@@ -27,6 +27,8 @@ Write the service in Go, carry events as OTLP through an OpenTelemetry Collector
 | Hash input | Canonical JSON (RFC 8785), deterministic Protobuf, CBOR | **Canonical JSON** | Stable across languages. Protobuf encoding is not canonical |
 | Tamper evidence | Hash chain per event, hash tree per segment with chained roots, external transparency log | **Hash tree per segment, chained roots, signed checkpoints** | No single serial writer. Short inclusion proofs. One signature per checkpoint |
 | Signing | Ed25519 with cloud key service, HMAC, customer-held key | **Ed25519 behind a `Signer` interface** | Swappable for a customer-held key |
+| Emitter signature | One signature per batch, one per event | **One Ed25519 signature per event** *(amended at stage 2)* | A batch signature cannot be checked later from stored events, because a batch is split across segments and refused events are absent. A per-event signature stays verifiable from the stored line alone |
+| Sensitive fields | Hash, tokenise, encrypt | **Sealed to a per-tenant X25519 key at the collector** *(added at stage 2)* | The collector can encrypt and cannot decrypt. Opening a value needs the private key, under its own grant |
 | Hot index, edges, entities | PostgreSQL, SQLite, ClickHouse, OpenSearch, ScyllaDB | **SQLite by default, PostgreSQL in production** *(amended)* | Point lookups and recursive queries for chains on both. The same SQL runs on each, so validity is two columns, not a range type, and partitioning is a PostgreSQL-only addition. It is a view, so the choice is reversible. *Trigger to revisit:* index writes fall behind the sealer |
 | Columnar store | Parquet files with ClickHouse, Parquet with DuckDB, a customer's warehouse | **Parquet in object storage, ClickHouse to query** | Added at milestone 9. Files are written from the evidence log, so the engine can change |
 | Outbox capture | A small Go relay polling the outbox table, Debezium, database logical replication | **Go relay**, shipped as a collector receiver | No extra runtime. Teams that already run Debezium can feed the collector from it |
@@ -40,6 +42,8 @@ Write the service in Go, carry events as OTLP through an OpenTelemetry Collector
 | UI | None, server-rendered templates, single-page app | **API and CLI first, then server-rendered pages** | First users need the chain view, coverage and exports |
 
 ### To verify in a spike before milestone 2
+
+> **Spike result, 2026-10-07.** Run against a stock collector v0.162.0 with the OTLP receiver, the `file_storage` extension with `fsync: true`, and an exporter with a persistent `sending_queue`. With ingest down, every acknowledged event arrived after `kill -9` and restart: 20 of 20 sent in one request, and 36 of 36 sent one at a time with the kill landing mid-stream. With a queue of 3, the fourth emit was answered `503 sending queue is full`. Both behaviours hold, so no write-ahead receiver is needed. Two conditions: no `batch` processor in the pipeline, because it acknowledges before the queue write; and `block_on_overflow: false`, so a full queue answers at once. `test/e2e` repeats the check on every change.
 
 The design depends on one collector behaviour: a successful local response must mean the event is on disk. Check, under `kill -9`, that the collector's file-backed queue with sync-to-disk enabled gives that guarantee, and that a full queue returns an error to the caller. If it does not, add a small receiver component of your own that writes a write-ahead file before responding. The rest of the design is unchanged either way.
 

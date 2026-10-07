@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
@@ -45,6 +46,7 @@ func FromOTLP(res *resourcepb.Resource, rec *logspb.LogRecord) (map[string]any, 
 		OTLPAttrPayloadRef: FieldPayloadRef, OTLPAttrPayloadHash: FieldPayloadHash,
 		OTLPAttrRedactions: FieldRedactions,
 	}
+	sig := map[string]any{}
 	for _, kv := range rec.GetAttributes() {
 		v, err := fromAny(kv.GetValue())
 		if err != nil {
@@ -55,6 +57,10 @@ func FromOTLP(res *resourcepb.Resource, rec *logspb.LogRecord) (map[string]any, 
 			corr[CorrChainID] = v
 		case OTLPAttrRequestID:
 			corr[CorrRequestID] = v
+		case OTLPAttrSigKeyID:
+			sig[SigKeyID] = v
+		case OTLPAttrSig:
+			sig[SigValue] = v
 		default:
 			field, ok := direct[key]
 			if !ok {
@@ -68,6 +74,9 @@ func FromOTLP(res *resourcepb.Resource, rec *logspb.LogRecord) (map[string]any, 
 	}
 	if len(corr) > 0 {
 		ev[FieldCorrelation] = corr
+	}
+	if len(sig) > 0 {
+		ev[FieldEmitterSignature] = sig
 	}
 	if body := rec.GetBody(); body != nil {
 		v, err := fromAny(body)
@@ -186,6 +195,14 @@ func ToOTLP(ev map[string]any) (*resourcepb.Resource, *logspb.LogRecord, error) 
 			rec.Attributes = append(rec.Attributes, kv(OTLPAttrRequestID, s))
 		}
 	}
+	if sig, ok := ev[FieldEmitterSignature].(map[string]any); ok {
+		if s, _ := sig[SigKeyID].(string); s != "" {
+			rec.Attributes = append(rec.Attributes, kv(OTLPAttrSigKeyID, s))
+		}
+		if s, _ := sig[SigValue].(string); s != "" {
+			rec.Attributes = append(rec.Attributes, kv(OTLPAttrSig, s))
+		}
+	}
 	if ext, ok := ev[FieldExtension]; ok {
 		body, err := toAny(ext)
 		if err != nil {
@@ -246,4 +263,64 @@ func toAny(v any) (*commonpb.AnyValue, error) {
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: list}}, nil
 	}
 	return nil, fmt.Errorf("cannot carry a %T", v)
+}
+
+// EncodeRequest wraps events in an OTLP export request, one resource per
+// event, since each event names its own source and instance.
+func EncodeRequest(events []map[string]any) (*collogspb.ExportLogsServiceRequest, error) {
+	req := &collogspb.ExportLogsServiceRequest{}
+	for i, ev := range events {
+		res, rec, err := ToOTLP(ev)
+		if err != nil {
+			return nil, fmt.Errorf("event %d: %w", i, err)
+		}
+		req.ResourceLogs = append(req.ResourceLogs, &logspb.ResourceLogs{
+			Resource:  res,
+			ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{rec}}},
+		})
+	}
+	return req, nil
+}
+
+// Mapped is one log record of a request, mapped to an event.
+type Mapped struct {
+	Event map[string]any
+	// Err is set when the record cannot be mapped at all. Event then holds
+	// only what could be read, for a refusal record.
+	Err error
+}
+
+// DecodeRequest maps every log record of a request to an event. With
+// jsonLines set, a record with no event name and a text body is read as an
+// event written as one line of JSON: the stdout convention.
+func DecodeRequest(req *collogspb.ExportLogsServiceRequest, jsonLines bool) []Mapped {
+	var out []Mapped
+	for _, rl := range req.GetResourceLogs() {
+		for _, sl := range rl.GetScopeLogs() {
+			for _, rec := range sl.GetLogRecords() {
+				if line := rec.GetBody().GetStringValue(); jsonLines && rec.GetEventName() == "" && line != "" {
+					v, err := ParseJSON([]byte(line))
+					ev, ok := v.(map[string]any)
+					if err == nil && !ok {
+						err = errors.New("the line is not a JSON object")
+					}
+					if err != nil {
+						out = append(out, Mapped{Event: map[string]any{}, Err: fmt.Errorf("stdout line: %w", err)})
+						continue
+					}
+					out = append(out, Mapped{Event: ev})
+					continue
+				}
+				ev, err := FromOTLP(rl.GetResource(), rec)
+				if err != nil {
+					ev = map[string]any{}
+					if name := rec.GetEventName(); name != "" {
+						ev[FieldClass] = name
+					}
+				}
+				out = append(out, Mapped{Event: ev, Err: err})
+			}
+		}
+	}
+	return out
 }

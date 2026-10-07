@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -40,6 +41,26 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// logBuffer collects a process's output and can be read while it runs.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func newLog() *logBuffer { return &logBuffer{} }
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // lab is one deployment: a data directory and the environment that points
 // every binary at it.
 type lab struct {
@@ -48,14 +69,14 @@ type lab struct {
 	env     []string
 	vars    map[string]string
 	procs   []*exec.Cmd
-	logs    map[string]*bytes.Buffer
+	logs    map[string]*logBuffer
 	address string
 }
 
 func newLab(t *testing.T, extraEnv ...string) *lab {
 	t.Helper()
 	dir := t.TempDir()
-	l := &lab{t: t, dir: dir, vars: map[string]string{}, logs: map[string]*bytes.Buffer{}}
+	l := &lab{t: t, dir: dir, vars: map[string]string{}, logs: map[string]*logBuffer{}}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -125,13 +146,16 @@ func (l *lab) start(role string) *exec.Cmd {
 	l.t.Helper()
 	cmd := exec.Command(filepath.Join(bin, "auditd"), role)
 	cmd.Env = l.env
-	log := &bytes.Buffer{}
+	log := l.logs[role]
+	if log == nil {
+		log = newLog()
+		l.logs[role] = log
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		l.t.Fatal(err)
 	}
 	l.procs = append(l.procs, cmd)
-	l.logs[role] = log
 	if role != "sealer" {
 		l.waitFor("ingest to answer", func() bool {
 			resp, err := http.Get("http://" + l.address + "/healthz")
@@ -251,6 +275,12 @@ func TestSingleBinary(t *testing.T) {
 		"accepted 0, rejected 1", `unregistered_class`, `"made.up.thing" is not a registered class`)
 	contains(t, l.waitSealed(), "events       11 sealed")
 
+	// The sealed events can be read back as JSON lines, with no other tool.
+	dump := strings.Split(strings.TrimSpace(l.ok("audit-verify", "--dump")), "\n")
+	if len(dump) != 11 || !strings.Contains(dump[len(dump)-1], `"class":"audit.refusal"`) || !strings.HasPrefix(dump[0], `{"action":`) {
+		t.Fatalf("dump has %d lines; last: %s", len(dump), dump[len(dump)-1])
+	}
+
 	// JSON over HTTP works as well as protobuf.
 	contains(t, l.ok("audit-sample", "send", "--direct", "--count", "2", "--json"), "accepted 2")
 	contains(t, l.waitSealed(), "events       13 sealed")
@@ -367,7 +397,12 @@ func TestCommandErrors(t *testing.T) {
 		{"audit-verify", []string{"--tenant", "x", "--public-key", "/no/such/file"}, 2, "public key"},
 		{"audit-verify", []string{"--tenant", "x", "--anchor", "ftp://x"}, 2, "anchor"},
 		{"audit-sample", nil, 2, "usage: audit-sample"},
-		{"audit-sample", []string{"send"}, 2, "pass --direct"},
+		{"audit-sample", []string{"send"}, 2, "needs --direct"},
+		{"audit-sample", []string{"emit", "--class", "made.up.thing"}, 2, "--class must be sample.action or sample.view"},
+		{"audit-sample", []string{"emit", "--count", "0"}, 2, "at least 1"},
+		{"audit-sample", []string{"emit"}, 2, "Tenant must be the tenant id"},
+		{"audit-sample", []string{"lines"}, 2, "lines needs --tenant"},
+		{"auditd", []string{"keygen"}, 2, "needs --out"},
 		{"audit-sample", []string{"send", "--direct"}, 2, "--token and --tenant are required"},
 		{"audit-sample", []string{"send", "--direct", "--token", "t", "--tenant", "x", "--count", "0"}, 2, "at least 1"},
 		{"audit-sample", []string{"send", "--direct", "--token", "t", "--tenant", "x", "--endpoint", "http://127.0.0.1:1"}, 1, "ingest is not reachable"},
@@ -394,6 +429,19 @@ func TestCommandErrors(t *testing.T) {
 		t.Fatalf("duplicate tenant: %d %s", code, errOut)
 	}
 	contains(t, l.ok("auditd", "emitter", "revoke", "--id", l.vars["emitter_id"]), "revoked")
+	if code, _, errOut := l.run("auditd", "emitter", "create", "--tenant", "acme", "--name", "y", "--public-key", "abcd"); code != 1 || !strings.Contains(errOut, "Ed25519 public key in hex") {
+		t.Fatalf("a bad signing key was enrolled: %d %s", code, errOut)
+	}
+	// A signing key is written once, readable only by its owner, and never
+	// over an existing file.
+	keyFile := filepath.Join(l.dir, "signing.key")
+	contains(t, l.ok("auditd", "keygen", "--out", keyFile), "public_key=", "key_id=ed25519:")
+	if info, _ := os.Stat(keyFile); info.Mode().Perm() != 0o600 {
+		t.Fatalf("key file mode %v", info.Mode())
+	}
+	if code, _, errOut := l.run("auditd", "keygen", "--out", keyFile); code != 1 || !strings.Contains(errOut, "must not exist yet") {
+		t.Fatalf("keygen over an existing file: %d %s", code, errOut)
+	}
 	// A port already in use is reported, not ignored.
 	ln, _ := net.Listen("tcp", l.address)
 	defer ln.Close()

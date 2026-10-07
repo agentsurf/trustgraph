@@ -24,7 +24,7 @@ func AuditDrop(p AuditDropParams) (Draft, error) {
 	errs.set(ext, "last_seq", checkInteger("last_seq", p.LastSeq))
 	errs.set(ext, "count", checkInteger("count", p.Count))
 	errs.set(ext, "reason", checkEnum("reason", p.Reason, []string{"spool_full", "collector_unavailable"}))
-	return newDraft("audit.drop", 1, p.Core, ext, errs)
+	return newDraft("audit.drop", 1, false, p.Core, ext, errs)
 }
 
 // AuditExportParams are the fields of audit.export v1.
@@ -50,7 +50,7 @@ func AuditExport(p AuditExportParams) (Draft, error) {
 	if p.Destination != nil {
 		errs.set(ext, "destination", checkString("destination", *p.Destination))
 	}
-	return newDraft("audit.export", 1, p.Core, ext, errs)
+	return newDraft("audit.export", 1, true, p.Core, ext, errs)
 }
 
 // AuditHoldParams are the fields of audit.hold v1.
@@ -76,7 +76,7 @@ func AuditHold(p AuditHoldParams) (Draft, error) {
 	if p.Reason != nil {
 		errs.set(ext, "reason", checkString("reason", *p.Reason))
 	}
-	return newDraft("audit.hold", 1, p.Core, ext, errs)
+	return newDraft("audit.hold", 1, true, p.Core, ext, errs)
 }
 
 // AuditQueryParams are the fields of audit.query v1.
@@ -104,7 +104,7 @@ func AuditQuery(p AuditQueryParams) (Draft, error) {
 	if p.AsOf != nil {
 		errs.set(ext, "as_of", checkTimestamp("as_of", *p.AsOf))
 	}
-	return newDraft("audit.query", 1, p.Core, ext, errs)
+	return newDraft("audit.query", 1, true, p.Core, ext, errs)
 }
 
 // AuditRefusalParams are the fields of audit.refusal v1.
@@ -134,7 +134,7 @@ func AuditRefusal(p AuditRefusalParams) (Draft, error) {
 	if p.Detail != nil {
 		errs.set(ext, "detail", checkString("detail", *p.Detail))
 	}
-	return newDraft("audit.refusal", 1, p.Core, ext, errs)
+	return newDraft("audit.refusal", 1, false, p.Core, ext, errs)
 }
 
 // AuditReidentifyParams are the fields of audit.reidentify v1.
@@ -156,7 +156,7 @@ func AuditReidentify(p AuditReidentifyParams) (Draft, error) {
 	if p.Approver != nil {
 		errs.set(ext, "approver", checkString("approver", *p.Approver))
 	}
-	return newDraft("audit.reidentify", 1, p.Core, ext, errs)
+	return newDraft("audit.reidentify", 1, true, p.Core, ext, errs)
 }
 
 // AuditStaffAccessParams are the fields of audit.staff_access v1.
@@ -180,7 +180,7 @@ func AuditStaffAccess(p AuditStaffAccessParams) (Draft, error) {
 	if p.Ticket != nil {
 		errs.set(ext, "ticket", checkString("ticket", *p.Ticket))
 	}
-	return newDraft("audit.staff_access", 1, p.Core, ext, errs)
+	return newDraft("audit.staff_access", 1, true, p.Core, ext, errs)
 }
 
 // AuditTombstoneParams are the fields of audit.tombstone v1.
@@ -206,7 +206,7 @@ func AuditTombstone(p AuditTombstoneParams) (Draft, error) {
 	errs.set(ext, "rule", checkString("rule", p.Rule))
 	errs.set(ext, "rule_version", checkInteger("rule_version", p.RuleVersion))
 	errs.set(ext, "event_count", checkInteger("event_count", p.EventCount))
-	return newDraft("audit.tombstone", 1, p.Core, ext, errs)
+	return newDraft("audit.tombstone", 1, true, p.Core, ext, errs)
 }
 
 // EmitterHeartbeatParams are the fields of emitter.heartbeat v1.
@@ -230,7 +230,7 @@ func EmitterHeartbeat(p EmitterHeartbeatParams) (Draft, error) {
 	if p.Dropped != nil {
 		errs.set(ext, "dropped", checkInteger("dropped", *p.Dropped))
 	}
-	return newDraft("emitter.heartbeat", 1, p.Core, ext, errs)
+	return newDraft("emitter.heartbeat", 1, false, p.Core, ext, errs)
 }
 
 // ResolutionOverrideParams are the fields of resolution.override v1.
@@ -264,7 +264,7 @@ func ResolutionOverride(p ResolutionOverrideParams) (Draft, error) {
 	if p.Supersedes != nil {
 		errs.set(ext, "supersedes", checkString("supersedes", *p.Supersedes))
 	}
-	return newDraft("resolution.override", 1, p.Core, ext, errs)
+	return newDraft("resolution.override", 1, true, p.Core, ext, errs)
 }
 
 // SampleActionParams are the fields of sample.action v1.
@@ -286,7 +286,7 @@ func SampleAction(p SampleActionParams) (Draft, error) {
 	if p.Note != nil {
 		errs.set(ext, "note", checkString("note", *p.Note))
 	}
-	return newDraft("sample.action", 1, p.Core, ext, errs)
+	return newDraft("sample.action", 1, true, p.Core, ext, errs)
 }
 
 // SampleViewParams are the fields of sample.view v1.
@@ -300,5 +300,5 @@ func SampleView(p SampleViewParams) (Draft, error) {
 	ext := map[string]any{}
 	var errs fieldErrors
 	errs.set(ext, "page", checkString("page", p.Page))
-	return newDraft("sample.view", 1, p.Core, ext, errs)
+	return newDraft("sample.view", 1, false, p.Core, ext, errs)
 }

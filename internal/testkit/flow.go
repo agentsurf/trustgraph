@@ -12,11 +12,11 @@ import (
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/protobuf/proto"
 
-	"trustgraph/internal/control"
-	"trustgraph/internal/ingest"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/seal"
-	"trustgraph/internal/verify"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/verify"
 )
 
 // Clock is a clock a test moves by hand.

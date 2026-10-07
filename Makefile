@@ -1,5 +1,5 @@
 # Everything a change must pass. `make check` is what CI runs.
-.PHONY: build gen lint vectors test test-go test-python test-typescript lab-selftest check bundle clean
+.PHONY: build collector gen lint vectors test test-go test-python test-typescript lab-selftest check bundle clean
 
 # The database tests always run on SQLite. They also run on PostgreSQL when
 # one is reachable, and the store tests on S3 when an endpoint is given:
@@ -18,6 +18,18 @@ BUNDLE := audit-lab-$(VERSION)-$(PLATFORM)
 build:
 	go build -o bin/ ./cmd/...
 
+# The audit collector is an OpenTelemetry Collector distribution, assembled by
+# the collector builder from collector/builder.yaml. The builder's version
+# must match the component versions in that file.
+OCB_VERSION := v0.162.0
+COLLECTOR_SOURCES := collector/builder.yaml go.mod $(shell find collector internal registry -name '*.go' -not -path 'collector/build/*' -not -name '*_test.go') $(shell find registry -name '*.yaml')
+
+bin/auditcol: $(COLLECTOR_SOURCES)
+	go run go.opentelemetry.io/collector/cmd/builder@$(OCB_VERSION) --config collector/builder.yaml
+	mkdir -p bin && cp collector/build/auditcol bin/auditcol
+
+collector: bin/auditcol
+
 gen: build
 	./bin/audit-gen
 
@@ -28,8 +40,8 @@ lint: build
 vectors: build
 	./bin/audit-lint --vectors
 
-test-go:
-	gofmt -l . | (! grep .) || (echo "gofmt needed on the files above" && exit 1)
+test-go: collector
+	gofmt -l $$(git ls-files '*.go') | (! grep .) || (echo "gofmt needed on the files above" && exit 1)
 	go vet ./...
 	go test ./...
 
@@ -42,7 +54,7 @@ sdk/typescript/node_modules: sdk/typescript/package-lock.json
 test-typescript: sdk/typescript/node_modules
 	cd sdk/typescript && npx tsc --noEmit && node --test "test/**/*.test.ts"
 
-lab-selftest: build
+lab-selftest: build collector
 	./deploy/lab/selftest.sh
 
 test: test-go test-python test-typescript
@@ -53,10 +65,12 @@ check: lint vectors test lab-selftest
 comma := ,
 
 # The lab bundle for outside testers: binaries, scripts, checklists, checksums.
-bundle:
+bundle: collector
 	rm -rf dist/$(BUNDLE)
 	mkdir -p dist/$(BUNDLE)/deploy/lab/bin dist/$(BUNDLE)/test dist/$(BUNDLE)/docs
 	CGO_ENABLED=0 go build -trimpath -o dist/$(BUNDLE)/deploy/lab/bin/ ./cmd/auditd ./cmd/audit-verify ./cmd/audit-sample
+	cp bin/auditcol dist/$(BUNDLE)/deploy/lab/bin/
+	cp collector/config/node-agent.yaml dist/$(BUNDLE)/deploy/lab/collector.yaml
 	cp deploy/lab/*.sh deploy/lab/.env.example dist/$(BUNDLE)/deploy/lab/
 	rm dist/$(BUNDLE)/deploy/lab/selftest.sh
 	cp -R test/acceptance dist/$(BUNDLE)/test/
@@ -67,4 +81,4 @@ bundle:
 	@echo "wrote dist/$(BUNDLE).tar.gz"
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist collector/build

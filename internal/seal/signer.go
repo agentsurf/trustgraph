@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/segment"
 )
 
 // Signer signs checkpoints with a per-tenant key. It is an interface so the

@@ -12,14 +12,14 @@ import (
 	"testing"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/ingest"
-	"trustgraph/internal/segment"
-	"trustgraph/internal/testkit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/otlpjson"
+	"github.com/agentsurf/trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/testkit"
 )
 
 var ctx = context.Background()
@@ -235,7 +235,7 @@ func TestHTTP(t *testing.T) {
 	tenant := env.Tenant.ID
 	req, _ := ingest.EncodeRequest(testkit.Events(t, tenant, "pod-1", 1, 2))
 	pb, _ := proto.Marshal(req)
-	js, _ := protojson.Marshal(req)
+	js, _ := otlpjson.EncodeRequest(req)
 	var zipped bytes.Buffer
 	zw := gzip.NewWriter(&zipped)
 	zw.Write(pb)
@@ -275,20 +275,40 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("protobuf: %d", rec.Code)
 	}
 	rec := post(srv, env.Token, "application/json; charset=utf-8", js, nil)
-	var resp collogspb.ExportLogsServiceResponse
-	if rec.Code != 200 || protojson.Unmarshal(rec.Body.Bytes(), &resp) != nil {
+	if _, err := otlpjson.DecodeResponse(rec.Body.Bytes()); rec.Code != 200 || err != nil {
 		t.Fatalf("json: %d %s", rec.Code, rec.Body)
+	}
+	// OTLP JSON carries trace and span ids as hex. They must arrive as sent.
+	withTrace := testkit.Events(t, tenant, "pod-json", 1, 1)
+	withTrace[0][contract.FieldCorrelation] = map[string]any{contract.CorrTraceID: "4bf92f3577b34da6a3ce929d0e0e4736", contract.CorrSpanID: "00f067aa0ba902b7"}
+	traceReq, _ := ingest.EncodeRequest(withTrace)
+	traceJSON, _ := otlpjson.EncodeRequest(traceReq)
+	if !strings.Contains(string(traceJSON), `"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"`) {
+		t.Fatalf("OTLP JSON should carry the trace id as hex: %s", traceJSON)
+	}
+	if rec := post(srv, env.Token, "application/json", traceJSON, nil); rec.Code != 200 {
+		t.Fatalf("json with trace context: %d %s", rec.Code, rec.Body)
+	}
+	found := false
+	_, all := stored(t, env, tenant)
+	for _, ev := range all {
+		if c, ok := ev[contract.FieldCorrelation].(map[string]any); ok && ev[contract.FieldEmitterInstance] == "pod-json" {
+			found = c[contract.CorrTraceID] == "4bf92f3577b34da6a3ce929d0e0e4736" && c[contract.CorrSpanID] == "00f067aa0ba902b7"
+		}
+	}
+	if !found {
+		t.Fatal("the trace context sent as OTLP JSON was not stored as sent")
 	}
 	if rec := post(srv, env.Token, "application/x-protobuf", zipped.Bytes(), map[string]string{"Content-Encoding": "gzip"}); rec.Code != 200 {
 		t.Fatalf("gzip: %d", rec.Code)
 	}
-	if n := segments(); n != 6 {
-		t.Fatalf("%d segments after three accepted batches", n)
+	if n := segments(); n != 7 {
+		t.Fatalf("%d segments after four accepted batches", n)
 	}
 
 	// An empty batch is acknowledged and writes nothing.
 	empty, _ := proto.Marshal(&collogspb.ExportLogsServiceRequest{})
-	if rec := post(srv, env.Token, "application/x-protobuf", empty, nil); rec.Code != 200 || segments() != 6 {
+	if rec := post(srv, env.Token, "application/x-protobuf", empty, nil); rec.Code != 200 || segments() != 7 {
 		t.Fatalf("empty batch: %d", rec.Code)
 	}
 
@@ -306,7 +326,7 @@ func TestHTTP(t *testing.T) {
 	if rec := post(srv, env.Token, "application/x-protobuf", bomb.Bytes(), map[string]string{"Content-Encoding": "gzip"}); rec.Code != 413 {
 		t.Fatalf("gzip that expands past the limit: %d", rec.Code)
 	}
-	if segments() != 6 {
+	if segments() != 7 {
 		t.Fatal("an oversize batch was stored")
 	}
 
@@ -396,7 +416,7 @@ func TestIngestDoesNotNeedTheDatabase(t *testing.T) {
 	env.Send(t, srv, batch(1))
 
 	// A credential issued later is picked up on refresh; a revoked one stops.
-	second, token2, _ := control.CreateEmitter(ctx, d, env.Tenant.ID, "collector-2")
+	second, token2, _ := control.CreateEmitter(ctx, d, env.Tenant.ID, "collector-2", "")
 	if rec := testkit.Post(t, srv, token2, batch(2)); rec.Code != 401 {
 		t.Fatalf("credential accepted before it was loaded: %d", rec.Code)
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 // Classes is what validation needs from the class registry.
@@ -24,6 +24,10 @@ var (
 	hashRe    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	traceIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	spanIDRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	sigKeyRe  = regexp.MustCompile(`^ed25519:[0-9a-f]{16}$`)
+	sigRe     = regexp.MustCompile(`^[0-9a-f]{128}$`)
+	envKeyRe  = regexp.MustCompile(`^x25519:[0-9a-f]{16}$`)
+	base64Re  = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
 )
 
 // IsUUIDv7 reports whether s is a lowercase UUID version 7.
@@ -100,6 +104,7 @@ func ValidateEmitted(ev map[string]any, classes Classes) []registry.Problem {
 	validatePrincipal(p, ev)
 	validateCorrelation(p, ev)
 	validatePayload(p, ev)
+	validateSignature(p, ev)
 
 	name, haveName := reqString(p, ev, FieldClass)
 	version, haveVersion := reqInteger(p, ev, FieldClassVersion)
@@ -118,15 +123,71 @@ func ValidateEmitted(ev map[string]any, classes Classes) []registry.Problem {
 			if !ok {
 				p.add(FieldClassVersion, "class %s has no version %d", name, version)
 			} else if haveExt {
-				validateExtension(p, cls, ext)
+				validateExtension(p, cls, ext, redactedFields(p, ev, cls))
 			}
 		}
 	}
 	return p.list
 }
 
+// redactedFields returns the extension fields the event says were redacted.
+// Only a sensitive field of the class may be redacted.
+func redactedFields(p *problems, ev map[string]any, cls *registry.Class) map[string]bool {
+	out := map[string]bool{}
+	list, _ := ev[FieldRedactions].([]any)
+	for _, e := range list {
+		path, _ := e.(string)
+		name, ok := strings.CutPrefix(path, FieldExtension+".")
+		if !ok || !in(cls.Sensitive, name) {
+			p.add(FieldRedactions, "%q is not a sensitive field of %s v%d", path, cls.Name, cls.Version)
+			continue
+		}
+		out[name] = true
+	}
+	return out
+}
+
+// IsEnvelope reports whether v is a redaction envelope: the encrypted form a
+// sensitive field takes once the collector has redacted it.
+func IsEnvelope(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 3 || m[EnvelopeAlg] != EnvelopeAlgorithm {
+		return false
+	}
+	keyID, _ := m[EnvelopeKeyID].(string)
+	data, _ := m[EnvelopeData].(string)
+	return envKeyRe.MatchString(keyID) && len(data) >= 64 && base64Re.MatchString(data)
+}
+
+// RequireRedacted reports every sensitive field that is present in the clear.
+// Ingest applies it: sensitive values are encrypted at the collector and must
+// never reach the evidence log readable.
+func RequireRedacted(ev map[string]any, cls *registry.Class) []registry.Problem {
+	p := &problems{}
+	ext, _ := ev[FieldExtension].(map[string]any)
+	for _, name := range cls.Sensitive {
+		if v, present := ext[name]; present && !IsEnvelope(v) {
+			p.add(FieldExtension+"."+name, "is sensitive and arrived unencrypted; it must be redacted at the collector")
+		}
+	}
+	return p.list
+}
+
+func validateSignature(p *problems, ev map[string]any) {
+	v, present := ev[FieldEmitterSignature]
+	if !present {
+		return
+	}
+	m, ok := v.(map[string]any)
+	keyID, _ := m[SigKeyID].(string)
+	sig, _ := m[SigValue].(string)
+	if !ok || len(m) != 2 || !sigKeyRe.MatchString(keyID) || !sigRe.MatchString(sig) {
+		p.add(FieldEmitterSignature, "must hold exactly a key_id of ed25519: plus 16 hex digits and a sig of 128 hex digits")
+	}
+}
+
 // validateExtension checks extension data against the class schema.
-func validateExtension(p *problems, cls *registry.Class, ext map[string]any) {
+func validateExtension(p *problems, cls *registry.Class, ext map[string]any, redacted map[string]bool) {
 	keys := make([]string, 0, len(ext))
 	for k := range ext {
 		keys = append(keys, k)
@@ -146,8 +207,19 @@ func validateExtension(p *problems, cls *registry.Class, ext map[string]any) {
 			}
 			continue
 		}
+		if redacted[f.Name] {
+			if !IsEnvelope(v) {
+				p.add(path, "is listed in redactions, so it must be a redaction envelope")
+			}
+			continue
+		}
 		if msg := checkType(f, v); msg != "" {
 			p.add(path, "%s", msg)
+		}
+	}
+	for name := range redacted {
+		if _, present := ext[name]; !present {
+			p.add("extension."+name, "is listed in redactions but is not in the event")
 		}
 	}
 }

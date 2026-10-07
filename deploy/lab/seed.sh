@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Creates the test tenants and an emitter credential, and writes lab.env.
-# Running it again changes nothing and prints the same values.
+# Creates the test tenants and credentials, starts the collector with its
+# own, and writes lab.env. Running it again changes nothing.
 . "$(dirname "$0")/lib.sh"
 
 if ! healthy; then
@@ -15,23 +15,44 @@ if [ -f "$LAB_ENV_OUT" ] && "$LAB_BIN/auditd" tenant list | grep -q "	lab$"; the
 else
   tenant_out="$("$LAB_BIN/auditd" tenant create --name lab)"
   other_out="$("$LAB_BIN/auditd" tenant create --name other)"
-  emitter_out="$("$LAB_BIN/auditd" emitter create --tenant lab --name sample 2>/dev/null)"
+  # A credential with no enrolled key, for posting straight to ingest.
+  direct_out="$("$LAB_BIN/auditd" emitter create --tenant lab --name direct 2>/dev/null)"
+  # The collector's credential. Its signing key is made here, where the
+  # collector runs, and only the public half is enrolled.
+  mkdir -p "$COLLECTOR_DIR" "$RUN_DIR" "$LINES_DIR"
+  key_out="$("$LAB_BIN/auditd" keygen --out "$COLLECTOR_DIR/signing.key")"
+  collector_out="$("$LAB_BIN/auditd" emitter create --tenant lab --name collector --public-key "$(value "$key_out" public_key)" 2>/dev/null)"
   umask 077
+  cat > "$COLLECTOR_ENV" <<ENV
+AUDITCOL_LISTEN="$LAB_COLLECTOR"
+AUDITCOL_SPOOL_DIR="$COLLECTOR_DIR/spool"
+AUDITCOL_QUEUE_SIZE="$LAB_QUEUE_SIZE"
+AUDITCOL_INGEST="$TRUSTGRAPH_ENDPOINT"
+AUDITCOL_TOKEN="$(value "$collector_out" token)"
+AUDITCOL_SIGNING_KEY_FILE="$COLLECTOR_DIR/signing.key"
+AUDITCOL_REIDENTIFY_PUBLIC_KEY="$(value "$tenant_out" reidentify_public_key)"
+AUDITCOL_LINES_GLOB="$LINES_DIR/*.log"
+ENV
   cat > "$LAB_ENV_OUT" <<ENV
 # Written by seed.sh. Load it with: source lab.env
 export TRUSTGRAPH_DATA_DIR="$DATA_DIR"
+export TRUSTGRAPH_COLLECTOR="$TRUSTGRAPH_COLLECTOR"
 export TRUSTGRAPH_ENDPOINT="$TRUSTGRAPH_ENDPOINT"
 export TRUSTGRAPH_TENANT="$(value "$tenant_out" tenant_id)"
-export TRUSTGRAPH_TOKEN="$(value "$emitter_out" token)"
+export TRUSTGRAPH_TOKEN="$(value "$direct_out" token)"
 export TENANT="$(value "$tenant_out" tenant_id)"
 export OTHER_TENANT="$(value "$other_out" tenant_id)"
 export TENANT_KEY_ID="$(value "$tenant_out" key_id)"
 export TENANT_PUBLIC_KEY="$(value "$tenant_out" public_key)"
+export COLLECTOR_KEY_ID="$(value "$key_out" key_id)"
+export COLLECTOR_KEY_FILE="$COLLECTOR_DIR/signing.key"
+export LINES_FILE="$LINES_DIR/service.log"
 export PATH="$LAB_BIN:\$PATH"
 ENV
   # Ingest reloads credentials on a timer; wait until it knows the new one.
   # shellcheck disable=SC1090
   . "$LAB_ENV_OUT"
+  code=""
   for _ in $(seq 1 150); do
     code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 \
       -X POST -H "Authorization: Bearer $TRUSTGRAPH_TOKEN" -H 'Content-Type: application/json' \
@@ -45,12 +66,17 @@ ENV
   fi
 fi
 
+if ! running_pid collector >/dev/null; then
+  start_collector
+fi
+
 # shellcheck disable=SC1090
 . "$LAB_ENV_OUT"
 say "TENANT         $TENANT"
 say "OTHER_TENANT   $OTHER_TENANT"
-say "ENDPOINT       $TRUSTGRAPH_ENDPOINT"
-say "token          in $LAB_ENV_OUT (shown once at creation; not printed here)"
+say "collector      $TRUSTGRAPH_COLLECTOR (pid $(running_pid collector)), signing key $COLLECTOR_KEY_ID"
+say "ingest         $TRUSTGRAPH_ENDPOINT"
+say "tokens         in $LAB_ENV_OUT and $COLLECTOR_ENV (shown once at creation; not printed here)"
 say "public key     $TENANT_PUBLIC_KEY"
 say "next: source $LAB_ENV_OUT"
 say "lab: seeded"

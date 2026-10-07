@@ -15,12 +15,17 @@ mkdir -p "$out" "$LOG_DIR"
   echo "system:      $(uname -a)"
   echo "data:        $DATA_DIR"
   echo "ingest:      $TRUSTGRAPH_ENDPOINT"
+  echo "collector:   $TRUSTGRAPH_COLLECTOR"
   echo "timings:     settle $LAB_SETTLE, seal every $LAB_SEAL_INTERVAL"
-  if pid="$(service_pid)"; then echo "service:     running, pid $pid"; else echo "service:     not running"; fi
+  for program in ingest collector; do
+    if pid="$(running_pid "$program")"; then echo "$program: running, pid $pid"; else echo "$program: not running"; fi
+  done
   if healthy; then echo "health:      ok"; else echo "health:      no answer"; fi
 } > "$out/state.txt"
-[ -f "$SERVICE_LOG" ] && cp "$SERVICE_LOG" "$out/auditd.log"
-# File names and sizes only: evidence content stays where it is.
+for program in ingest collector; do
+  [ -f "$(log_file "$program")" ] && cp "$(log_file "$program")" "$out/$program.log"
+done
+# File names and sizes only: evidence content and keys stay where they are.
 if [ -d "$DATA_DIR" ]; then
   (cd "$DATA_DIR" && find . -type f -exec ls -l {} \; | awk '{print $5, $NF}' | sort -k2) > "$out/files.txt" 2>&1 || true
 fi

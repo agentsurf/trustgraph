@@ -10,11 +10,11 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/seal"
-	"trustgraph/internal/segment"
-	"trustgraph/internal/testkit"
-	"trustgraph/internal/verify"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/testkit"
+	"github.com/agentsurf/trustgraph/internal/verify"
 )
 
 var ctx = context.Background()
@@ -86,6 +86,21 @@ func TestPasses(t *testing.T) {
 	r := env.Verify(t)
 	if !r.OK() || r.Checkpoints != 2 || r.Segments != 4 || r.Events != 8 || r.Duplicates != 0 || r.ChainRoot != cps[1].ChainRoot.String() {
 		t.Fatalf("%+v", r)
+	}
+	// Every sealed line can be read back, in order, once it has verified.
+	var lines int
+	var first string
+	dumped := run(t, verify.Options{Tenant: env.Tenant.ID, Anchor: env.Anchor, Evidence: env.Evidence, EachLine: func(key string, line []byte) {
+		if lines == 0 {
+			first = key
+		}
+		lines++
+		if !strings.Contains(string(line), env.Tenant.ID) {
+			t.Errorf("line is not an event of this tenant: %s", line)
+		}
+	}})
+	if !dumped.OK() || lines != 8 || first != cps[0].Segments[0].Key {
+		t.Fatalf("%d lines, first from %s", lines, first)
 	}
 	// With the public key given directly, the published key is not needed.
 	pub, _ := env.Signer.PublicKey(ctx, env.Tenant.ID)

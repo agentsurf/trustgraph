@@ -36,8 +36,14 @@ type Core struct {
 // Draft is a classed event before the emitter stamps tenant, sequence and
 // time. Only a generated constructor can build one.
 type Draft struct {
-	data map[string]any
+	data       map[string]any
+	failClosed bool
 }
+
+// FailClosed reports whether the event's class is fail-closed: the emit
+// returns only once the event is durably recorded, and the business action
+// must not proceed if it fails.
+func (d Draft) FailClosed() bool { return d.failClosed }
 
 // Class returns the event's class name.
 func (d Draft) Class() string { s, _ := d.data["class"].(string); return s }
@@ -148,7 +154,7 @@ func checkStringList(_ string, v []string) checked {
 
 func checkObject(_ string, v map[string]any) checked { return checked{value: cloneMap(v)} }
 
-func newDraft(class string, version int, core Core, ext map[string]any, errs fieldErrors) (Draft, error) {
+func newDraft(class string, version int, failClosed bool, core Core, ext map[string]any, errs fieldErrors) (Draft, error) {
 	if len(core.Principal) == 0 {
 		errs = append(errs, "principal must be a non-empty list, from the originating actor to the one that acted")
 	}
@@ -199,7 +205,7 @@ func newDraft(class string, version int, core Core, ext map[string]any, errs fie
 	if len(errs) > 0 {
 		return Draft{}, errors.New(class + ": " + strings.Join(errs, "; "))
 	}
-	return Draft{data: data}, nil
+	return Draft{data: data, failClosed: failClosed}, nil
 }
 
 func contains(list []string, s string) bool {

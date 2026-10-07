@@ -15,10 +15,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/seal"
-	"trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/segment"
 )
 
 // Options say what to verify and where to read it from.
@@ -34,6 +34,10 @@ type Options struct {
 	// PublicKey verifies checkpoint signatures. When nil, the key published
 	// in the anchor is used.
 	PublicKey ed25519.PublicKey
+	// EachLine, when set, is called with every line of every segment that
+	// matches its checkpoint, in sealed order. A resent event's second copy
+	// is skipped, as every view skips it.
+	EachLine func(segmentKey string, line []byte)
 }
 
 // Report is the outcome. Verification passed when Problems is empty.
@@ -202,7 +206,14 @@ func checkSegment(ctx context.Context, o Options, e seal.SegmentEntry, seq int64
 		r.problem("segment %s has been altered: its content does not match checkpoint %d", e.Key, seq)
 		return nil
 	}
+	duplicate := map[int64]bool{}
+	for _, d := range e.Duplicates {
+		duplicate[d] = true
+	}
 	for i, line := range lines {
+		if o.EachLine != nil && !duplicate[int64(i+1)] {
+			o.EachLine(e.Key, line)
+		}
 		v, err := contract.ParseJSON(line)
 		if err != nil {
 			r.problem("segment %s line %d is not valid JSON: %v", e.Key, i+1, err)

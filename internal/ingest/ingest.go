@@ -3,6 +3,8 @@ package ingest
 import (
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,16 +16,15 @@ import (
 	"time"
 
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/registry"
-	"trustgraph/internal/segment"
-	"trustgraph/sdk/go/audit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/otlpjson"
+	"github.com/agentsurf/trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/sdk/go/audit"
 )
 
 // SourceID is the source the gateway names itself as in the events it writes.
@@ -105,18 +106,26 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request body could not be read", http.StatusBadRequest)
 		return
 	}
-	var req collogspb.ExportLogsServiceRequest
+	req := &collogspb.ExportLogsServiceRequest{}
 	if mediaType == "application/json" {
-		err = protojson.Unmarshal(raw, &req)
+		req, err = otlpjson.DecodeRequest(raw)
 	} else {
-		err = proto.Unmarshal(raw, &req)
+		err = proto.Unmarshal(raw, req)
 	}
 	if err != nil {
 		http.Error(w, "body is not an OTLP logs export request", http.StatusBadRequest)
 		return
 	}
 
-	accepted, rejected, reasons, err := s.accept(r.Context(), emitter, &req)
+	accepted, rejected, reasons, err := s.accept(r.Context(), emitter, req)
+	if errors.Is(err, contract.ErrWrongSigner) {
+		// Nothing is stored and nothing is recorded as refused: the events
+		// are fine, the sender's key is not the enrolled one. The collector
+		// keeps the batch until its key is put right.
+		s.Log.Warn("batch refused", "tenant", emitter.Tenant, "emitter", emitter.ID, "error", err)
+		http.Error(w, "batch refused: "+err.Error(), http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		// Nothing is acknowledged. The collector keeps the batch and resends.
 		s.Log.Error("batch not stored", "tenant", emitter.Tenant, "emitter", emitter.ID, "error", err)
@@ -133,7 +142,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []byte
 	if mediaType == "application/json" {
-		out, err = protojson.Marshal(resp)
+		out, err = otlpjson.EncodeResponse(resp)
 	} else {
 		out, err = proto.Marshal(resp)
 	}
@@ -187,6 +196,15 @@ func classify(probs []registry.Problem) refusal {
 // for each invalid one, and returns only after everything is stored.
 func (s *Server) accept(ctx context.Context, emitter control.Emitter, req *collogspb.ExportLogsServiceRequest) (accepted, rejected int, reasons []string, err error) {
 	receipt := contract.FormatTime(s.now())
+	// An emitter with an enrolled key must have signed every event it sends.
+	var signingKey ed25519.PublicKey
+	if emitter.PublicKey != "" {
+		raw, err := hex.DecodeString(emitter.PublicKey)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return 0, 0, nil, fmt.Errorf("emitter %s has a damaged enrolled key", emitter.ID)
+		}
+		signingKey = raw
+	}
 	byRetention := map[string][][]byte{}
 	add := func(ev map[string]any, cls *registry.Class) error {
 		ev[contract.FieldSourceClass] = "observed"
@@ -212,10 +230,27 @@ func (s *Server) accept(ctx context.Context, emitter control.Emitter, req *collo
 					ev = map[string]any{contract.FieldClass: rec.GetEventName()}
 				default:
 					probs := contract.ValidateEmitted(ev, s.Registry)
-					if t, _ := ev[contract.FieldTenant].(string); len(probs) == 0 && t != emitter.Tenant {
-						why = refusal{"wrong_tenant", "the event names a tenant other than the credential's"}
-					} else if len(probs) > 0 {
+					if len(probs) == 0 {
+						// Sensitive values are encrypted at the collector and
+						// must never be stored readable.
+						cls, _ := s.Registry.Lookup(ev[contract.FieldClass].(string), int(ev[contract.FieldClassVersion].(float64)))
+						probs = contract.RequireRedacted(ev, cls)
+					}
+					switch t, _ := ev[contract.FieldTenant].(string); {
+					case len(probs) > 0:
 						why = classify(probs)
+					case t != emitter.Tenant:
+						why = refusal{"wrong_tenant", "the event names a tenant other than the credential's"}
+					case len(signingKey) > 0:
+						err := contract.VerifySignature(ev, signingKey)
+						if errors.Is(err, contract.ErrWrongSigner) {
+							return 0, 0, nil, err
+						}
+						if err != nil {
+							// Signed with the right key, but the event is not
+							// what was signed: it was changed on the way.
+							why = refusal{"bad_signature", err.Error()}
+						}
 					}
 				}
 				if why.reason == "" {
@@ -341,16 +376,5 @@ func (s *Server) refusalEvent(emitter control.Emitter, refused map[string]any, w
 // EncodeRequest wraps events in an OTLP export request, one resource per
 // event. Senders and tests use it.
 func EncodeRequest(events []map[string]any) (*collogspb.ExportLogsServiceRequest, error) {
-	req := &collogspb.ExportLogsServiceRequest{}
-	for i, ev := range events {
-		res, rec, err := contract.ToOTLP(ev)
-		if err != nil {
-			return nil, fmt.Errorf("event %d: %w", i, err)
-		}
-		req.ResourceLogs = append(req.ResourceLogs, &logspb.ResourceLogs{
-			Resource:  res,
-			ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{rec}}},
-		})
-	}
-	return req, nil
+	return contract.EncodeRequest(events)
 }

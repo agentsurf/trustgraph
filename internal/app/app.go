@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"trustgraph/internal/db"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/registry"
-	"trustgraph/internal/seal"
-	classes "trustgraph/registry"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	classes "github.com/agentsurf/trustgraph/registry"
 )
 
 // Config says where everything lives. With nothing set, everything is under

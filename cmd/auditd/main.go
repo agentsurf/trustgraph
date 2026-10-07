@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,12 +20,13 @@ import (
 	"syscall"
 	"time"
 
-	"trustgraph/internal/app"
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
-	"trustgraph/internal/ingest"
-	"trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/app"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/redact"
+	"github.com/agentsurf/trustgraph/internal/seal"
 )
 
 const usage = `usage: auditd <command> [flags]
@@ -36,8 +39,9 @@ Run the service
 Control plane
   tenant create    --name <name>
   tenant list
-  emitter create   --tenant <id or name> --name <name>
+  emitter create   --tenant <id or name> --name <name> [--public-key <hex>]
   emitter revoke   --id <emitter id>
+  keygen           --out <file>      make a collector signing key
 
 Run "auditd <command> -h" for a command's flags.
 `
@@ -65,6 +69,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = emitterCreate(ctx, args[2:], stdout, stderr)
 	case cmd == "emitter" && len(args) > 1 && args[1] == "revoke":
 		err = emitterRevoke(ctx, args[2:], stdout, stderr)
+	case cmd == "keygen":
+		err = keygen(args[1:], stdout, stderr)
 	case cmd == "-h" || cmd == "--help" || cmd == "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -115,7 +121,7 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	var cfg app.Config
 	fs := newFlags(role, stderr, &cfg)
 	listen := fs.String("listen", envOr("TRUSTGRAPH_LISTEN", "127.0.0.1:4318"), "address the ingest gateway listens on [TRUSTGRAPH_LISTEN]")
-	refresh := fs.Duration("credential-refresh", 15*time.Second, "how often ingest reloads emitter credentials")
+	refresh := fs.Duration("credential-refresh", envDuration("TRUSTGRAPH_CREDENTIAL_REFRESH", 15*time.Second), "how often ingest reloads emitter credentials [TRUSTGRAPH_CREDENTIAL_REFRESH]")
 	settle := fs.Duration("settle", envDuration("TRUSTGRAPH_SETTLE", 5*time.Second), "how old a segment must be before it is sealed [TRUSTGRAPH_SETTLE]")
 	interval := fs.Duration("seal-interval", envDuration("TRUSTGRAPH_SEAL_INTERVAL", 2*time.Second), "how often the sealer looks for segments [TRUSTGRAPH_SEAL_INTERVAL]")
 	lookback := fs.Duration("lookback", 2*time.Hour, "how far back each sealing pass lists; a full scan runs every 300 passes")
@@ -336,7 +342,16 @@ func tenantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 	keyID := seal.KeyID(pub)
-	fmt.Fprintf(stdout, "tenant_id=%s\ntenant_name=%s\nkey_id=%s\npublic_key=%x\n", t.ID, t.Name, keyID, []byte(pub))
+	// The key collectors encrypt sensitive fields to. The private half stays
+	// with the service and is used only under a re-identification grant.
+	reid, err := redact.CreateKeyFile(cfg.KeysDir, t.ID)
+	if err != nil {
+		return err
+	}
+	if err := control.SetReidentifyKey(ctx, database, t.ID, redact.EncodeKey(reid)); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "tenant_id=%s\ntenant_name=%s\nkey_id=%s\npublic_key=%x\nreidentify_public_key=%s\n", t.ID, t.Name, keyID, []byte(pub), redact.EncodeKey(reid))
 	return nil
 }
 
@@ -366,6 +381,7 @@ func emitterCreate(ctx context.Context, args []string, stdout, stderr io.Writer)
 	fs := newFlags("emitter create", stderr, &cfg)
 	tenant := fs.String("tenant", "", "tenant id or name")
 	name := fs.String("name", "", "emitter name")
+	publicKey := fs.String("public-key", "", "enrol this Ed25519 signing key (hex, from auditd keygen); ingest then refuses anything the emitter did not sign")
 	if err := parse(fs, args, &cfg); err != nil {
 		return err
 	}
@@ -381,13 +397,44 @@ func emitterCreate(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return err
 	}
-	e, token, err := control.CreateEmitter(ctx, database, t.ID, *name)
+	e, token, err := control.CreateEmitter(ctx, database, t.ID, *name, *publicKey)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "emitter_id=%s\ntenant_id=%s\ntoken=%s\n", e.ID, e.Tenant, token)
 	fmt.Fprintln(stderr, "The token is shown once and cannot be recovered.")
 	return nil
+}
+
+// keygen makes the signing key a collector keeps. It touches no database:
+// the collector's operator runs it and enrols only the public half.
+func keygen(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("auditd keygen", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "file to write the private key to")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return &usageError{err.Error()}
+	}
+	if *out == "" {
+		return &usageError{"keygen needs --out"}
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("the key file must not exist yet: %w", err)
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, "%x\n", priv.Seed()); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "public_key=%x\nkey_id=%s\n", []byte(pub), contract.SigningKeyID(pub))
+	return f.Sync()
 }
 
 func emitterRevoke(ctx context.Context, args []string, stdout, stderr io.Writer) error {

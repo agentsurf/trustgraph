@@ -5,7 +5,7 @@ import (
 	"go/format"
 	"strings"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func goType(f registry.Field) string {
@@ -85,9 +85,19 @@ func golang(reg *registry.Registry) []File {
 			}
 			fmt.Fprintf(&b, "\tif %s != nil {\n\t\terrs.set(ext, %s, %s)\n\t}\n", field, q(f.Name), goCheck(f, value))
 		}
-		fmt.Fprintf(&b, "\treturn newDraft(%s, %d, p.Core, ext, errs)\n}\n", q(cls.Name), cls.Version)
+		fmt.Fprintf(&b, "\treturn newDraft(%s, %d, %t, p.Core, ext, errs)\n}\n", q(cls.Name), cls.Version, cls.FailClosed)
 	}
-	return []File{{"contract_gen.go", gofmt(c.String())}, {"classes_gen.go", gofmt(b.String())}}
+
+	// One emitter method per class: build the event and emit it.
+	var m strings.Builder
+	m.WriteString(header("//", reg))
+	m.WriteString("\npackage audit\n\nimport \"context\"\n")
+	for _, cls := range reg.LatestAll() {
+		name := pascal(cls.Name)
+		fmt.Fprintf(&m, "\n// %s emits %s\nfunc (e *Emitter) %s(ctx context.Context, p %sParams) error {\n\td, err := %s(p)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn e.Emit(ctx, d)\n}\n",
+			name, strings.ReplaceAll(summary(cls), "\n", " "), name, name, name)
+	}
+	return []File{{"contract_gen.go", gofmt(c.String())}, {"classes_gen.go", gofmt(b.String())}, {"class_methods_gen.go", gofmt(m.String())}}
 }
 
 func gofmt(src string) string {

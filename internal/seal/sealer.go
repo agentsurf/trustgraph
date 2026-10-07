@@ -10,11 +10,11 @@ import (
 	"sort"
 	"time"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/segment"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/segment"
 )
 
 // Sealer seals accepted segments. One sealer per tenant runs at a time; the

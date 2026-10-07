@@ -23,7 +23,8 @@ Every event carries the same core, whatever emitted it. This is design §6.1 mad
 | `extension` | object | yes | Typed by the class schema. `{}` when the class has no fields |
 | `payload_ref` | string | no | Where the content is held. Set together with `payload_hash` |
 | `payload_hash` | string | no | `sha256:` plus 64 lowercase hex digits |
-| `redactions` | list of strings | no | Field paths the collector redacted |
+| `redactions` | list of strings | no | The sensitive fields the collector encrypted, each as `extension.<field>`. See 1.3 |
+| `emitter_signature` | object | no | Added by the collector after redaction. See 1.4 |
 
 No other top-level field is allowed. Class-specific data belongs in `extension`.
 
@@ -45,6 +46,30 @@ An ordered list, from the originating actor to the one that acted. Each entry:
 | `span_id` | W3C span id: 16 lowercase hex digits, not all zero |
 | `chain_id` | The governance chain id: UUIDv7. See `correlation.md` |
 | `request_id` | The id passed into an integration call |
+
+### 1.3 Redaction
+
+A class lists its sensitive extension fields. The collector encrypts each one before the event leaves the producer's environment, so the value never reaches the evidence log readable.
+
+- The value is replaced by an envelope with exactly three fields: `enc`, which is always `x25519-xsalsa20-poly1305`; `key_id`, which names the tenant's re-identification key as `x25519:` plus 16 hex digits; and `ct`, the sealed value in base64.
+- What is sealed is the canonical JSON of the value, so it opens to exactly what it was.
+- The field's path is added to `redactions`. Only a sensitive field of the class may be listed, and a listed field must hold an envelope.
+- Ingest refuses an event that carries a sensitive field in the clear.
+- Opening an envelope needs the private key, its own grant and its own recorded event.
+
+### 1.4 Emitter signature
+
+The collector signs every event with the key enrolled for that emitter. This shows who authored the event.
+
+| Field | Rule |
+| --- | --- |
+| `key_id` | `ed25519:` plus the first 16 hex digits of the SHA-256 of the public key |
+| `sig` | Ed25519 signature, 128 hex digits |
+
+- The signature covers the canonical JSON of the event as sent, without `emitter_signature` and without the fields ingest stamps.
+- It is made after redaction, so it covers the encrypted form.
+- It is made on the event as mapped from OTLP, where `event_time` is rendered from nanoseconds with no trailing zeros. That form is the same at the collector and at ingest.
+- When an emitter has an enrolled key, ingest refuses an event that is unsigned or whose signature does not match.
 
 ## 2. Fields stamped at ingest
 

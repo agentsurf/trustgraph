@@ -5,12 +5,16 @@ set -euo pipefail
 
 LAB_DIR="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
-port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+port="$(free_port)"
+collector_port="$(free_port)"
 
 export LAB_ENV_FILE="$work/lab-settings.env"
 export LAB_RUN_DIR="$work/run" LAB_LOG_DIR="$work/logs" LAB_ENV_OUT="$work/lab.env"
 sed -e "s|^LAB_DATA_DIR=.*|LAB_DATA_DIR=$work/data|" \
     -e "s|^LAB_LISTEN=.*|LAB_LISTEN=127.0.0.1:$port|" \
+    -e "s|^LAB_COLLECTOR=.*|LAB_COLLECTOR=127.0.0.1:$collector_port|" \
+    -e "s|^LAB_CREDENTIAL_REFRESH=.*|LAB_CREDENTIAL_REFRESH=200ms|" \
     -e "s|^LAB_SETTLE=.*|LAB_SETTLE=300ms|" \
     -e "s|^LAB_SEAL_INTERVAL=.*|LAB_SEAL_INTERVAL=100ms|" \
     "$LAB_DIR/.env.example" > "$LAB_ENV_FILE"
@@ -60,9 +64,10 @@ PY
 listener=$!
 disown "$listener"
 sleep 0.5
-expect "preflight reports the port in use" 1 "port $port on 127.0.0.1 is already in use" "$LAB_DIR/preflight.sh"
+expect "preflight reports the port in use" 1 "127.0.0.1:$port, for ingest, is already in use" "$LAB_DIR/preflight.sh"
 expect "up refuses when the port is in use" 1 "already in use" "$LAB_DIR/up.sh"
 check "a refused start leaves no data behind" [ ! -e "$work/data" ]
+check "a refused start leaves no process behind" sh -c "! '$LAB_DIR/ctl.sh' status | grep -q 'running (pid'"
 kill "$listener" 2>/dev/null || true
 listener=""
 sleep 0.5
@@ -73,7 +78,9 @@ for run in 1 2; do
   expect "run $run: up" 0 "lab: up" "$LAB_DIR/up.sh"
   expect "run $run: up again is refused" 1 "already running" "$LAB_DIR/up.sh"
   expect "run $run: preflight sees it running" 1 "already running" "$LAB_DIR/preflight.sh"
+  expect "run $run: the collector waits for its credential" 1 "Run seed.sh first" "$LAB_DIR/ctl.sh" collector start
   expect "run $run: seed" 0 "lab: seeded" "$LAB_DIR/seed.sh"
+  expect "run $run: both programs are running" 0 "collector    running" "$LAB_DIR/ctl.sh" status
   first="$(grep '^export TENANT=' "$LAB_ENV_OUT")"
   expect "run $run: seed again changes nothing" 0 "already seeded" "$LAB_DIR/seed.sh"
   check "run $run: the tenant is the same after seeding twice" [ "$first" = "$(grep '^export TENANT=' "$LAB_ENV_OUT")" ]
@@ -83,15 +90,23 @@ for run in 1 2; do
   expect "run $run: collect-logs" 0 "lab-logs-" "$LAB_DIR/collect-logs.sh"
   bundle="$(ls "$LAB_LOG_DIR"/lab-logs-*.tar.gz | tail -n 1)"
   listing="$(tar -tzf "$bundle")"
-  for part in state.txt auditd.log files.txt verify.txt; do
+  for part in state.txt ingest.log collector.log files.txt verify.txt; do
     check "run $run: the bundle holds $part" grep -q "$part" <<<"$listing"
   done
   check "run $run: the bundle does not hold the token" sh -c "! tar -xzOf '$bundle' | grep -q tge_"
+  # Taking one program away and bringing it back, as the human tests do.
+  expect "run $run: kill the collector" 0 "collector: killed" "$LAB_DIR/ctl.sh" collector kill
+  expect "run $run: status shows it gone" 0 "collector    not running" "$LAB_DIR/ctl.sh" status
+  expect "run $run: start the collector" 0 "collector: started" "$LAB_DIR/ctl.sh" collector start
+  expect "run $run: starting it twice is refused" 1 "already running" "$LAB_DIR/ctl.sh" collector start
+  expect "run $run: stop ingest" 0 "ingest: stopped" "$LAB_DIR/ctl.sh" ingest stop
+  expect "run $run: start ingest" 0 "ingest: started" "$LAB_DIR/ctl.sh" ingest start
+  expect "run $run: smoke after the restarts" 0 "smoke: passed" "$LAB_DIR/smoke.sh"
+  expect "run $run: ctl refuses a command it does not know" 2 "usage: ctl.sh" "$LAB_DIR/ctl.sh" ingest restart
   if [ "$run" = 2 ]; then
-    # A dead service is reported by smoke, not mistaken for a product defect.
-    kill -9 "$(cat "$LAB_RUN_DIR/auditd.pid")"
-    sleep 0.3
-    expect "run $run: smoke fails clearly when the service is dead" 1 "deployment defect" "$LAB_DIR/smoke.sh"
+    # A dead program is reported by smoke, not mistaken for a product defect.
+    "$LAB_DIR/ctl.sh" collector kill >/dev/null
+    expect "run $run: smoke fails clearly when the collector is dead" 1 "deployment defect" "$LAB_DIR/smoke.sh"
   fi
   expect "run $run: down" 0 "lab: nothing left" "$LAB_DIR/down.sh"
   check "run $run: the data directory is gone" [ ! -e "$work/data" ]

@@ -38,12 +38,18 @@ const TOKEN = Symbol("draft");
  */
 export class Draft {
   readonly #data: Record<string, unknown>;
+  /**
+   * Whether the class is fail-closed: the emit resolves only once the event
+   * is durably recorded, and rejects if it cannot be.
+   */
+  readonly failClosed: boolean;
 
-  constructor(token: symbol, data: Record<string, unknown>) {
+  constructor(token: symbol, data: Record<string, unknown>, failClosed = false) {
     if (token !== TOKEN) {
       throw new TypeError("build a Draft with a generated class constructor");
     }
     this.#data = data;
+    this.failClosed = failClosed;
   }
 
   get eventClass(): string {
@@ -63,6 +69,7 @@ export class Draft {
 export function makeDraft(
   eventClass: string,
   version: number,
+  failClosed: boolean,
   core: CoreParams,
   extension: Record<string, unknown>,
 ): Draft {
@@ -106,7 +113,7 @@ export function makeDraft(
     data["payload_ref"] = checked.ref;
     data["payload_hash"] = checked.hash;
   }
-  return new Draft(TOKEN, data);
+  return new Draft(TOKEN, data, failClosed);
 }
 
 function nonEmpty(name: string, value: unknown): string {

@@ -34,7 +34,7 @@ def audit_drop(
     ext["last_seq"] = _fields.integer("last_seq", last_seq)
     ext["count"] = _fields.integer("count", count)
     ext["reason"] = _fields.enum("reason", reason, ("spool_full", "collector_unavailable",))
-    return _draft("audit.drop", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.drop", 1, False, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_export(
@@ -57,7 +57,7 @@ def audit_export(
     ext["with_proofs"] = _fields.boolean("with_proofs", with_proofs)
     if destination is not None:
         ext["destination"] = _fields.string("destination", destination)
-    return _draft("audit.export", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.export", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_hold(
@@ -80,7 +80,7 @@ def audit_hold(
     ext["scope"] = _fields.object("scope", scope)
     if reason is not None:
         ext["reason"] = _fields.string("reason", reason)
-    return _draft("audit.hold", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.hold", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_query(
@@ -104,7 +104,7 @@ def audit_query(
         ext["question"] = _fields.string("question", question)
     if as_of is not None:
         ext["as_of"] = _fields.timestamp("as_of", as_of)
-    return _draft("audit.query", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.query", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_refusal(
@@ -133,7 +133,7 @@ def audit_refusal(
         ext["refused_id"] = _fields.string("refused_id", refused_id)
     if detail is not None:
         ext["detail"] = _fields.string("detail", detail)
-    return _draft("audit.refusal", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.refusal", 1, False, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_reidentify(
@@ -156,7 +156,7 @@ def audit_reidentify(
     ext["reason"] = _fields.string("reason", reason)
     if approver is not None:
         ext["approver"] = _fields.string("approver", approver)
-    return _draft("audit.reidentify", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.reidentify", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_staff_access(
@@ -177,7 +177,7 @@ def audit_staff_access(
     ext["reason"] = _fields.string("reason", reason)
     if ticket is not None:
         ext["ticket"] = _fields.string("ticket", ticket)
-    return _draft("audit.staff_access", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.staff_access", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def audit_tombstone(
@@ -201,7 +201,7 @@ def audit_tombstone(
     ext["rule"] = _fields.string("rule", rule)
     ext["rule_version"] = _fields.integer("rule_version", rule_version)
     ext["event_count"] = _fields.integer("event_count", event_count)
-    return _draft("audit.tombstone", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("audit.tombstone", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def emitter_heartbeat(
@@ -222,7 +222,7 @@ def emitter_heartbeat(
     ext["state"] = _fields.enum("state", state, ("running", "final",))
     if dropped is not None:
         ext["dropped"] = _fields.integer("dropped", dropped)
-    return _draft("emitter.heartbeat", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("emitter.heartbeat", 1, False, principal, action, outcome, resource, authority, payload, ext)
 
 
 def resolution_override(
@@ -255,7 +255,7 @@ def resolution_override(
         ext["valid_to"] = _fields.timestamp("valid_to", valid_to)
     if supersedes is not None:
         ext["supersedes"] = _fields.string("supersedes", supersedes)
-    return _draft("resolution.override", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("resolution.override", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def sample_action(
@@ -277,7 +277,7 @@ def sample_action(
         ext["amount"] = _fields.number("amount", amount)
     if note is not None:
         ext["note"] = _fields.string("note", note)
-    return _draft("sample.action", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("sample.action", 1, True, principal, action, outcome, resource, authority, payload, ext)
 
 
 def sample_view(
@@ -293,7 +293,7 @@ def sample_view(
     """sample.view v1 (execution, fail-open). A sample read, used by the lab's sample emitter. May be dropped under pressure."""
     ext: dict[str, Any] = {}
     ext["page"] = _fields.string("page", page)
-    return _draft("sample.view", 1, principal, action, outcome, resource, authority, payload, ext)
+    return _draft("sample.view", 1, False, principal, action, outcome, resource, authority, payload, ext)
 
 
 __all__ = ["audit_drop", "audit_export", "audit_hold", "audit_query", "audit_refusal", "audit_reidentify", "audit_staff_access", "audit_tombstone", "emitter_heartbeat", "resolution_override", "sample_action", "sample_view"]

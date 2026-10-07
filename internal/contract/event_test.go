@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/registry"
 )
 
 func loadRegistry(t *testing.T) *registry.Registry {
@@ -34,7 +34,6 @@ const validEvent = `{
   "correlation": {"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7", "chain_id": "0199be2f-69ff-7000-8000-000000000001", "request_id": "r-1"},
   "payload_ref": "s3://bucket/key",
   "payload_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "redactions": ["extension.query"],
   "extension": {"query": "principal=alice", "scope": {"service": "crm"}}
 }`
 
@@ -135,7 +134,7 @@ func TestExtensionTypes(t *testing.T) {
 		"p": map[string]any{"ref": "s3://x", "hash": hash}, "l": []any{"a"}, "o": map[string]any{},
 	}
 	p := &problems{}
-	validateExtension(p, cls, good)
+	validateExtension(p, cls, good, nil)
 	if len(p.list) > 0 {
 		t.Fatalf("good values refused: %v", p.list)
 	}
@@ -144,7 +143,7 @@ func TestExtensionTypes(t *testing.T) {
 		"p": map[string]any{"ref": "s3://x"}, "l": []any{1.0}, "o": []any{},
 	}
 	p = &problems{}
-	validateExtension(p, cls, bad)
+	validateExtension(p, cls, bad, nil)
 	if len(p.list) != len(bad) {
 		t.Fatalf("want %d problems, got %d: %v", len(bad), len(p.list), p.list)
 	}

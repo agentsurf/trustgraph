@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"trustgraph/internal/contract"
-	"trustgraph/internal/control"
-	"trustgraph/internal/db"
-	"trustgraph/internal/objstore"
-	"trustgraph/internal/registry"
-	"trustgraph/internal/seal"
-	classes "trustgraph/registry"
-	"trustgraph/sdk/go/audit"
+	"github.com/agentsurf/trustgraph/internal/contract"
+	"github.com/agentsurf/trustgraph/internal/control"
+	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/registry"
+	"github.com/agentsurf/trustgraph/internal/seal"
+	classes "github.com/agentsurf/trustgraph/registry"
+	"github.com/agentsurf/trustgraph/sdk/go/audit"
 )
 
 // PostgresEnv names the variable holding a PostgreSQL URL for tests, such as
@@ -128,7 +128,7 @@ func NewEnv(t testing.TB, d *db.DB) *Env {
 		t.Fatal(err)
 	}
 	e.Tenant = e.AddTenant(t, "acme")
-	if e.Emitter, e.Token, err = control.CreateEmitter(ctx, d, e.Tenant.ID, "collector-1"); err != nil {
+	if e.Emitter, e.Token, err = control.CreateEmitter(ctx, d, e.Tenant.ID, "collector-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	return e
