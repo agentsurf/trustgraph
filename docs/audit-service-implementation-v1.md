@@ -1,0 +1,388 @@
+# Audit Service: Implementation Plan (v1)
+
+As of 2026-10-07. Implements `audit-service-design-v1.md`. Section marks such as §02 refer to the governing principles note.
+
+## 1. Summary
+
+Write the service in Go, carry events as OTLP through an OpenTelemetry Collector distribution, and store them in S3-compatible object storage with PostgreSQL as the first index.
+
+- **Three things you build:** thin SDKs, a few collector components, and one server binary with four roles.
+- **Two things you run at the start:** object storage and PostgreSQL. A columnar engine arrives with the analytics questions.
+- **Not in the stack:** a message broker, a graph database, a custom wire protocol, a hand-written agent.
+- **Ten milestones.** Any service can use the product after milestone 4. The agent pack is milestones 5 to 8.
+
+## 2. Stack decisions
+
+| Decision | Options considered | Pick | Why |
+| --- | --- | --- | --- |
+| Server language | Go, Rust, Java or Kotlin | **Go** | Collector components must be Go, so one language covers collector and server. Static binaries, cheap concurrency |
+| Wire protocol | OTLP, custom protobuf over HTTP, CloudEvents over HTTP | **OTLP**, one log record per event | Every language and platform already speaks it. Customers can point existing collectors at the service |
+| Collector | OpenTelemetry Collector distribution, hand-written agent, Fluent Bit or Vector | **Collector distribution** built with the collector builder, plus your own Go components | Receivers, queueing and operations knowledge already exist. You add only validation, redaction, signing and the export to ingest |
+| SDK shape | Thin emitter per language, full SDK per language, OpenTelemetry Logs SDK as is | **Thin emitter**, generated from the class registry | About 200 lines each. The default OpenTelemetry export path batches and can drop, so the emit call is your own |
+| First SDK languages | Go, Python, TypeScript, Java | **Python and TypeScript**, then Go, then Java | Agent frameworks are mostly Python and TypeScript |
+| Evidence log | Object storage segments, Kafka or Redpanda, NATS JetStream, PostgreSQL rows | **S3-compatible object storage with object lock** | One dependency on the write path. Write-once enforced by the store. No broker to operate |
+| Segment format | Line-delimited canonical JSON, Protobuf, Parquet | **Canonical JSON lines, compressed** | An auditor can read and re-hash it with any tool |
+| Hash input | Canonical JSON (RFC 8785), deterministic Protobuf, CBOR | **Canonical JSON** | Stable across languages. Protobuf encoding is not canonical |
+| Tamper evidence | Hash chain per event, hash tree per segment with chained roots, external transparency log | **Hash tree per segment, chained roots, signed checkpoints** | No single serial writer. Short inclusion proofs. One signature per checkpoint |
+| Signing | Ed25519 with cloud key service, HMAC, customer-held key | **Ed25519 behind a `Signer` interface** | Swappable for a customer-held key |
+| Hot index, edges, entities | PostgreSQL, ClickHouse, OpenSearch, ScyllaDB | **PostgreSQL**, partitioned by receipt time | Point lookups, range types for validity, recursive queries for chains. It is a view, so the choice is reversible. *Trigger to revisit:* index writes fall behind the sealer |
+| Columnar store | Parquet files with ClickHouse, Parquet with DuckDB, a customer's warehouse | **Parquet in object storage, ClickHouse to query** | Added at milestone 9. Files are written from the evidence log, so the engine can change |
+| Outbox capture | A small Go relay polling the outbox table, Debezium, database logical replication | **Go relay**, shipped as a collector receiver | No extra runtime. Teams that already run Debezium can feed the collector from it |
+| Class registry format | YAML files in a repository, database-only, a schema registry product | **YAML in a repository, compiled into the database** | Adding a class is a reviewed change. SDK code is generated from the same files |
+| Semantic vocabulary | Own taxonomy, OCSF, CloudEvents | **CloudEvents names for the envelope, OCSF mapping per class, own namespace for agent classes** | Shortens security reviews and SIEM export. Keeps the agent vocabulary yours |
+| API | REST, gRPC, GraphQL | **REST on `net/http`** with an OpenAPI file | The surface is named questions and point lookups |
+| Database access and migrations | `pgx` with `sqlc`, an ORM; `goose`, `golang-migrate` | **`pgx`, `sqlc`, `goose`** | Typed plain SQL. As-of and recursive queries fight an ORM |
+| Pack mechanism | Go interfaces compiled in, out-of-process plugins, WebAssembly | **Compiled in** | *Trigger:* customers authoring their own linkers |
+| Tenancy | Database per tenant, shared tables with row-level security | **Shared tables, row-level security, storage prefix and key per tenant** | Simplest to operate. A tenant maps to one cell |
+| Identifiers | UUIDv7, ULID | **UUIDv7** | Time-ordered, generated at the source |
+| UI | None, server-rendered templates, single-page app | **API and CLI first, then server-rendered pages** | First users need the chain view, coverage and exports |
+
+### To verify in a spike before milestone 2
+
+The design depends on one collector behaviour: a successful local response must mean the event is on disk. Check, under `kill -9`, that the collector's file-backed queue with sync-to-disk enabled gives that guarantee, and that a full queue returns an error to the caller. If it does not, add a small receiver component of your own that writes a write-ahead file before responding. The rest of the design is unchanged either way.
+
+## 3. Repository layout
+
+```text
+registry/                  class definitions (YAML), one file per class
+  core/  platform/  agent/
+cmd/
+  auditd/                  server: ingest | sealer | worker | api
+  audit-verify/            customer-run verifier
+  audit-lint/              validates events and class files in CI
+  audit-gen/               generates SDK constructors from the registry
+collector/                 collector distribution
+  builder.yaml
+  processor/auditvalidate/     class check against cached registry
+  processor/auditredact/       redaction, sensitive-field encryption
+  exporter/auditexport/        batch signing, send to ingest, trim on ack
+  receiver/outbox/             outbox table relay
+internal/
+  contract/                core event type, canonical JSON, OTLP mapping
+  registry/                load and version classes
+  segment/                 write, read, hash tree
+  seal/                    ordering, dedupe, sequence check, checkpoints
+  view/                    cursor loop; index, columnar, coverage projections
+  pack/                    Connector, Resolver, Linker, Question interfaces
+  pack/agent/              agent pack
+  chain/                   as-of chain query, gap insertion
+  access/                  read grants, query events, re-identification
+  retention/               policy at delete time, tombstones, holds
+  api/
+sdk/python/  sdk/typescript/  sdk/go/
+migrations/
+test/fault/                fault-injection suite
+```
+
+## 4. Contracts
+
+### 4.1 A class definition
+
+```yaml
+class: agent.tool.call
+version: 1
+owner: agent-platform
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null                     # own namespace
+extension:
+  tool:          {type: string, required: true}
+  integration:   {type: string, required: true}
+  decision:      {type: enum, values: [allowed, denied], required: true}
+  arguments:     {type: payload_ref}
+sensitive: [arguments]
+```
+
+### 4.2 Event to OTLP
+
+| Core field | OTLP log record |
+| --- | --- |
+| `class`, `class_version` | Event name; attribute `audit.class_version` |
+| `id` | Attribute `audit.id` |
+| `emitter_instance`, `emitter_seq` | Resource attribute `service.instance.id`; attribute `audit.seq` |
+| `event_time` | Timestamp |
+| `principal`, `action`, `outcome`, `resource`, `authority` | Attributes `audit.principal`, `audit.action`, `audit.outcome`, `audit.resource`, `audit.authority` |
+| Trace context | Trace id and span id fields |
+| Chain id, request id | Attributes `audit.chain_id`, `audit.request_id` |
+| `extension` | Body |
+| `source_id` | Resource attribute `service.name` |
+
+Attribute names are proposals to freeze in milestone 0.
+
+### 4.3 SDK surface
+
+```python
+# generated from registry/agent/tool.call.yaml
+audit.agent_tool_call(
+    principal=[user, agent], resource=target, authority=grant_id,
+    outcome="attempted", tool="crm.update", integration="salesforce",
+    decision="allowed", arguments=payload_ref)
+# fail-closed class: returns after the collector has the event on disk, or raises
+```
+
+The SDK does five things: build, stamp sequence and correlation, post to the local collector, wait if the class is fail-closed, count drops if it is not.
+
+### 4.4 Pack interfaces
+
+```go
+type Connector interface {             // pull sources
+    Manifest() SourceManifest
+    Run(ctx context.Context, cur Cursor, emit func(Event) error) error
+}
+type Resolver interface {              // writes aliases
+    Name() string; Version() string
+    Resolve(ctx context.Context, ev Event, r Reader) ([]Alias, error)
+}
+type Linker interface {                // writes edges; one per join method
+    Method() string; Version() string
+    Link(ctx context.Context, ev Event, r Reader) ([]Edge, error)
+}
+type Question interface {              // named, as-of, with a consequence
+    Name() string
+    Consequence() Consequence          // alert | report | pack
+    Answer(ctx context.Context, p Params, asOf time.Time) (Answer, error)
+}
+```
+
+`Reader` is read-only. A pack writes only through its return values.
+
+## 5. Storage
+
+### 5.1 Evidence log layout
+
+```text
+t/<tenant>/seg/<retention_class>/<yyyy>/<mm>/<dd>/<hh>/<uuidv7>.jsonl.zst
+t/<tenant>/ckpt/<checkpoint_seq>.json        signed chain head
+t/<tenant>/tomb/<uuidv7>.json                signed tombstones
+```
+
+- One segment holds one tenant and one retention class, so retention removes whole files.
+- A segment line is the event as received plus `receipt_time`, `source_class` and the emitter batch signature.
+- Ingest writes with a create-only condition, so a segment is never overwritten.
+- The sealer finds segments by listing in key order and seals only those older than a short settle window.
+
+### 5.2 Sealing
+
+For each unsealed segment, in order: hash each line, build the tree, compute `root = H(previous_root, tree_root, segment_key)`, record duplicates by event id, update each emitter's sequence state, write the manifest row, then sign and publish a checkpoint. Duplicates stay in the immutable segment and are marked in the manifest; views skip them.
+
+### 5.3 Database schema
+
+Every table has `tenant_id` and row-level security. All are views of the evidence log except the control-plane tables marked (cp).
+
+```sql
+create table classes (                                   -- (cp) compiled from registry/
+  class text, version int, owner text, retention_class text,
+  fail_closed bool, sampling jsonb, schema jsonb, sensitive text[], ocsf text,
+  primary key (class, version));
+
+create table segments (
+  tenant_id uuid, segment_key text, retention_class text,
+  first_ingest_seq bigint, last_ingest_seq bigint,
+  tree_root bytea, chain_root bytea, sealed_at timestamptz,
+  primary key (tenant_id, segment_key));
+
+create table checkpoints (
+  tenant_id uuid, seq bigint, chain_root bytea, signature bytea, key_id text,
+  signed_at timestamptz, primary key (tenant_id, seq));
+
+create table events_idx (
+  tenant_id uuid, id uuid, class text, class_version int,
+  source_id text, source_class text, retention_class text,
+  emitter_instance text, emitter_seq bigint,
+  event_time timestamptz, receipt_time timestamptz, ingest_seq bigint,
+  principal_raw jsonb, resource_raw text, authority_raw text,
+  principal_id uuid, resource_id uuid, permission_id uuid,   -- resolved; rewritten on re-resolution
+  action text, outcome text, chain_id text, trace_id text, request_id text,
+  segment_key text, line int, leaf_hash bytea,
+  primary key (tenant_id, id, receipt_time)
+) partition by range (receipt_time);
+
+create table emitter_seq (                               -- completeness, §02
+  tenant_id uuid, emitter_instance text, class text,
+  contiguous_through bigint, holes int8multirange, last_heartbeat timestamptz,
+  primary key (tenant_id, emitter_instance, class));
+
+create table edges (
+  id uuid primary key, tenant_id uuid, from_event uuid, to_event uuid,
+  type text, method text, confidence real, evidence jsonb,
+  asserted_at timestamptz, asserted_by text,
+  supersedes uuid references edges(id), supersede_reason text);
+
+create table entities (id uuid primary key, tenant_id uuid, kind text);
+
+create table aliases (
+  id uuid primary key, tenant_id uuid, entity_id uuid, system text, external_id text,
+  relation text, confidence real, source text, valid tstzrange,
+  asserted_at timestamptz, supersedes uuid references aliases(id), supersede_reason text);
+
+create table sources (                                   -- (cp) coverage manifest, versioned
+  tenant_id uuid, source_id text, version int, emits jsonb, transport text,
+  cannot_see jsonb, gap_reason text, expected_per_hour real,
+  completeness_horizon interval, primary key (tenant_id, source_id, version));
+
+create table watermarks (tenant_id uuid, source_id text, complete_through timestamptz,
+                         primary key (tenant_id, source_id));
+create table cursors    (view text, tenant_id uuid, segment_key text,
+                         primary key (view, tenant_id));
+create table read_grants(id uuid primary key, tenant_id uuid, grantee text, scope jsonb,   -- (cp)
+                         not_before timestamptz, expires_at timestamptz, granted_by text);
+create table holds      (id uuid primary key, tenant_id uuid, scope jsonb, placed_by text,  -- (cp)
+                         placed_at timestamptz, released_at timestamptz);
+create table findings   (id uuid primary key, tenant_id uuid, question text, body jsonb,
+                         as_of timestamptz, corrects uuid references findings(id));
+```
+
+Two rules:
+
+- **Edges and aliases are append-only.** A correction is a new row whose `supersedes` points at the old one. "Superseded by" is derived.
+- **One as-of filter, written once.** Every chain and question query uses it:
+
+```sql
+select e.* from edges e
+where e.asserted_at <= :t
+  and not exists (select 1 from edges s
+                  where s.supersedes = e.id and s.asserted_at <= :t);
+```
+
+## 6. Milestones
+
+### M0. Freeze the contracts
+
+1. Write the core contract, the OTLP mapping and the correlation convention as short specs.
+2. Define the registry file format. Add platform classes: `audit.query`, `audit.export`, `audit.reidentify`, `audit.staff_access`, `audit.refusal`, `audit.drop`, `audit.tombstone`, `audit.hold`, `emitter.heartbeat`, `resolution.override`.
+3. Implement canonical JSON hashing with cross-language test vectors.
+4. Build `audit-lint` and `audit-gen`.
+5. Decide CloudEvents attribute names and the OCSF mapping field in the class file.
+
+**Done when:** an event with no registered class cannot be built with a generated SDK and fails `audit-lint` in CI.
+
+### M1. Spine: ingest, evidence log, sealer, verifier
+
+1. `auditd ingest`: OTLP over HTTP, emitter authentication, class validation against a cached registry, segment write with a create-only condition, acknowledge after the write.
+2. Refusals: reject with the standard partial-success response and write an `audit.refusal` record.
+3. `auditd sealer`: ordering, dedupe, hash tree, chained root, signed checkpoint, copy to the customer's anchor location.
+4. `audit-verify`: recompute roots from segments and check signatures.
+5. Object lock on the bucket; local development with MinIO.
+
+**Done when:** altering one byte of a segment makes `audit-verify` fail and name the segment, and stopping the database does not stop ingest.
+
+### M2. Collector distribution and SDKs
+
+1. Run the spike in section 2.
+2. Build the distribution: OTLP receiver, file-log receiver for the stdout convention, file-backed queue, and your validate, redact and export components.
+3. Emitter enrolment and batch signing in the export component.
+4. Python and TypeScript SDKs: sequence per instance and class, correlation from trace context and baggage, fail-closed wait, fail-open drop count, heartbeat.
+5. Package as a node agent and as a sidecar.
+
+**Done when:** a fail-closed emit returns only after the event survives `kill -9` of the collector, and raises when the collector is stopped.
+
+### M3. Completeness and the fault suite
+
+1. Sequence reconstruction in the sealer; holes after a grace period become findings.
+2. `audit.drop` records from the collector; heartbeat handling.
+3. Fault suite under load: kill the SDK process, collector, ingest, sealer and database; cut the network; fill the spool; fail object storage.
+
+**Done when:** for every run, events emitted equal events sealed plus events named in refusal and drop records, for all fail-closed classes with no exceptions. The suite runs on every change from here on.
+
+### M4. Hot index and audited reads
+
+1. `auditd worker`: cursor over sealed segments into `events_idx`. `rebuild` command.
+2. `auditd api`: point lookups by principal, resource, class and time.
+3. Read grants: scoped, time-boxed, self-expiring.
+4. Every query emits `audit.query` through the SDK as a fail-closed class before results are returned.
+5. Staff access path with `audit.staff_access` events written to the tenant's log.
+6. Export of events and proofs.
+
+**Done when:** a query with an expired grant is refused, every served query appears in the tenant's own log, and dropping `events_idx` and rebuilding returns identical results.
+
+*Any service can adopt the product from here.*
+
+### M5. Agent pack: first chain
+
+1. Agent classes: `agent.identity.registered`, `agent.identity.rotated`, `agent.identity.retired`, `agent.run.start`, `agent.run.end`, `agent.tool.call`, `agent.tool.result`, `policy.decision`, `approval.granted`.
+2. Instrument the agent runtime and the tool gateway with the SDK. Carry the chain id into each integration call.
+3. Linker `propagated-id`. Edge table and the as-of filter.
+4. Chain query: `GET /v1/chains?event=<id>&as_of=<time>`.
+5. Incident question.
+
+**Done when:** rebuilding edges from the evidence log returns a byte-identical chain. Keep this as a permanent test.
+
+### M6. Identity and pull connectors
+
+1. Connector framework; first connector for the identity provider's audit log, class `iam.grant` and `iam.revoke`, source class attested.
+2. Agent registry feed.
+3. Entities and time-scoped aliases; resolvers; operator override endpoint that writes `resolution.override`.
+4. Linker `credential`: run to grant by token or session id.
+5. Questions: orphans and access review.
+
+**Done when:** reassigning an email alias to a new person leaves last year's chain naming the original owner.
+
+### M7. Coverage and time
+
+1. Coverage manifest and `GET /v1/coverage`.
+2. Watermarks and a measured completeness horizon per source.
+3. Silence monitor against expected volume.
+4. Gap nodes in the chain query, with reasons. Provisional marking.
+5. Attestation question: signed evidence pack with as-of time, watermarks, coverage and gaps.
+
+**Done when:** stopping a connector for an hour raises a silence finding, and a pack produced in that hour is marked provisional.
+
+### M8. Effects and inferred edges
+
+1. Outbox receiver for the collector; class `record.effect`.
+2. First vendor connector for a system of record.
+3. Linkers `native-reference`, `fingerprint`, `actor-time` with confidence computed from competing candidates.
+4. Calibration job: score inferred linkers against cases later proven by an exact edge.
+5. Supersession with correction findings.
+
+**Done when:** a late vendor record that contradicts an inferred edge produces a superseding edge, a correction finding, and an unchanged answer for the earlier as-of time.
+
+### M9. Retention, analytics, export
+
+1. Retention evaluated at delete time; signed tombstones; legal holds.
+2. Sampling of execution classes at the collector by the class's published rule; sampling rate carried into every derived figure.
+3. Parquet projection and ClickHouse.
+4. Questions: drift, denials, standing versus just-in-time. Attributable coverage.
+5. SIEM export in OCSF.
+6. Re-identification grant with two-person approval for the most sensitive fields.
+7. Chain and coverage pages.
+
+**Done when:** a delete under hold is refused, a delete without hold leaves a tombstone that `audit-verify` accepts, and every figure from sampled data shows its rate.
+
+## 7. Tests that must exist
+
+| Test | Guards |
+| --- | --- |
+| Unclassified event refused in CI and at ingest | §01 |
+| Fault suite: emitted equals sealed plus refused plus dropped | §02 |
+| Fail-closed emit survives collector `kill -9` | §02 |
+| Rebuild gives identical chains | §03 |
+| Altered segment detected by the verifier | §04 |
+| Alias reassignment keeps history | §05 |
+| Late event changes today's chain, not yesterday's | §06 |
+| Quiet source raises a finding | §07 |
+| Delete under hold refused; delete leaves a tombstone | §08 |
+| Every served query appears in the tenant log | §09 |
+| Each question has a consequence configured | §10 |
+| Ingest stays up with the database down | Write-path independence |
+
+## 8. Left out, with triggers
+
+| Left out | Add when |
+| --- | --- |
+| Message broker | Consumers need sub-second fan-out. As a notifier only, never the store of record |
+| Graph database | Chains routinely exceed what recursive SQL handles |
+| Columnar engine before M9 | An analytics question is needed earlier |
+| Out-of-process packs | Customers write their own linkers |
+| Free-form search | The pack questions exist and customers still ask |
+| Second cell | A customer needs another region |
+
+## 9. Decisions needed before M2
+
+- Whose bucket holds the evidence, and where checkpoints are anchored.
+- Which classes are fail-closed by default.
+- Collector placement for the first customers: node agent or sidecar.
+- Whether you own the agent runtime and tool gateway.
+- Which identity provider and which system of record get the first connectors.
+- Final attribute and header names in the correlation convention.

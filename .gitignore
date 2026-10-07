@@ -1,0 +1,10 @@
+/bin/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+deploy/lab/.env
+deploy/lab/lab.env
+deploy/lab/logs/
