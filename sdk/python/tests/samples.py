@@ -44,6 +44,8 @@ def drafts() -> list[Draft]:
             principal=WHO, outcome="succeeded", entity_id="ent-1", system="slack", external_id="U123",
             relation="same-as", reason="confirmed by HR",
         ),
+        classes.sample_action(principal=WHO, outcome="succeeded", operation="transfer", amount=12.5),
+        classes.sample_view(principal=WHO, outcome="succeeded", page="/home"),
     ]
 
 

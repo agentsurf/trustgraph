@@ -10,16 +10,16 @@ Stage 0 has no running service. The tests use the tools and the repository.
 
 | # | Do | Expect |
 | --- | --- | --- |
-| 1 | `./bin/audit-lint registry/` | Exit 0. Prints `registry/: 10 classes checked, ok` |
+| 1 | `./bin/audit-lint registry/` | Exit 0. Prints `registry/: 12 classes checked, ok` |
 | 2 | `cp registry/platform/audit.hold.yaml /tmp/copy.yaml`, delete its `owner` line, then `./bin/audit-lint /tmp/copy.yaml` | Exit 1. Names `/tmp/copy.yaml` and says `missing required key "owner"` |
-| 3 | `./bin/audit-gen --lang python --out /tmp/gen-py` and open `/tmp/gen-py/classes.py` | One function per class: ten in all. Every argument is keyword-only. No function takes a class name |
+| 3 | `./bin/audit-gen --lang python --out /tmp/gen-py` and open `/tmp/gen-py/classes.py` | One function per class: twelve in all. Every argument is keyword-only. No function takes a class name |
 | 4 | Save the event below as `/tmp/event.json`, then `./bin/audit-lint /tmp/event.json` | Exit 1. Says `class: "made.up.thing" is not a registered class` |
 | 5 | Change `made.up.thing` to `audit.hold` and lint again | Exit 0. Prints `1 event checked, ok` |
 | 6 | `./bin/audit-lint --vectors` | Exit 0. For every vector the `expected`, `go`, `python` and `typescript` lines are identical. Last line: `10 vectors identical in go, python, typescript` |
 | 7 | In Python, from `sdk/python`: `from trustgraph_audit import Draft; Draft(object(), {"class": "made.up.thing"})` | `TypeError: build a Draft with a generated class constructor` |
 | 8 | Edit `sdk/python/trustgraph_audit/classes.py` by hand, then `./bin/audit-gen --check`. Undo the edit afterwards with `./bin/audit-gen` | Exit 1. Names the file as out of date |
 | 9 | Read `docs/spec/core-contract.md`, `otlp-mapping.md`, `correlation.md` and `registry-format.md` without the design open | You can say what every core field means, which header carries the chain id, and what makes a class file valid |
-| 10 | `./deploy/lab/preflight.sh`, then `./deploy/lab/up.sh`, then `./deploy/lab/down.sh` (needs Docker) | Preflight passes or names exactly what to fix. Up says `this stage has no services to start`. Down says `lab: nothing left` |
+| 10 | `make build`, then `./deploy/lab/down.sh` and `./deploy/lab/preflight.sh` | Down says `lab: nothing left`. Preflight says `preflight: passed`, or names exactly what to fix |
 | 11 | `make check` | Ends with `check: passed` |
 
 **Event for step 4**

@@ -7,63 +7,43 @@ problems=0
 ok() { say "ok    $*"; }
 bad() { fail "$*"; problems=$((problems + 1)); }
 
-if ! command -v docker >/dev/null 2>&1; then
-  bad "docker is not installed. Install Docker Engine with Compose v2."
-  say "preflight: 1 problem"
-  exit 1
-fi
-ok "docker is installed"
-
-if ! docker info >/dev/null 2>&1; then
-  bad "the docker daemon is not reachable. Start Docker and run preflight again."
-  say "preflight: $problems problem(s)"
-  exit 1
-fi
-ok "the docker daemon is running"
-
-compose_version="$(docker compose version --short 2>/dev/null || true)"
-case "$compose_version" in
-  2.*|v2.*|[3-9].*|v[3-9].*) ok "docker compose $compose_version" ;;
-  "") bad "docker compose v2 is not installed" ;;
-  *) bad "docker compose $compose_version is too old; version 2 or newer is needed" ;;
-esac
-
-mem_bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
-mem_gb=$((mem_bytes / 1024 / 1024 / 1024))
-if [ "$mem_gb" -ge "$LAB_MIN_MEMORY_GB" ]; then
-  ok "${mem_gb} GB of memory available to docker"
-else
-  bad "docker has ${mem_gb} GB of memory; the lab needs ${LAB_MIN_MEMORY_GB} GB"
-fi
-
-disk_gb="$(df -Pk "$LAB_DIR" | awk 'NR==2 {print int($4 / 1024 / 1024)}')"
-if [ "$disk_gb" -ge "$LAB_MIN_DISK_GB" ]; then
-  ok "${disk_gb} GB of disk free"
-else
-  bad "${disk_gb} GB of disk free; the lab needs ${LAB_MIN_DISK_GB} GB"
-fi
-
-for port in ${LAB_PORTS:-}; do
-  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-    bad "port $port is already in use; change it in .env"
+for tool in auditd audit-verify audit-sample; do
+  if [ ! -x "$LAB_BIN/$tool" ]; then
+    bad "$tool is not in $LAB_BIN. In a bundle it ships in bin/; in the repository run: make build"
+  elif ! "$LAB_BIN/$tool" -h >/dev/null 2>&1 && [ "$tool" != audit-sample ]; then
+    bad "$tool does not run on this machine (wrong operating system or architecture?)"
   else
-    ok "port $port is free"
+    ok "$tool is present"
   fi
 done
 
-# A wrong clock makes every time-based expectation wrong.
-daemon_time="$(docker info --format '{{.SystemTime}}' 2>/dev/null || true)"
-daemon_epoch="$(date -u -d "$daemon_time" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%S' "${daemon_time%%.*}" +%s 2>/dev/null || echo "")"
-if [ -z "$daemon_epoch" ]; then
-  bad "could not read the docker daemon's clock"
+if command -v curl >/dev/null 2>&1; then ok "curl is installed"; else bad "curl is not installed"; fi
+
+if service_pid >/dev/null; then
+  bad "the lab is already running (pid $(service_pid)). Run down.sh first."
+elif port_in_use; then
+  bad "port $lab_port on $lab_host is already in use; change LAB_LISTEN in .env"
 else
-  skew=$(( $(date -u +%s) - daemon_epoch ))
-  [ "$skew" -lt 0 ] && skew=$((-skew))
-  if [ "$skew" -le "$LAB_MAX_CLOCK_SKEW_SECONDS" ]; then
-    ok "clocks agree (within ${skew}s)"
+  ok "port $lab_port is free"
+fi
+
+parent="$(dirname "$DATA_DIR")"
+if mkdir -p "$parent" 2>/dev/null && [ -w "$parent" ]; then
+  ok "$parent is writable"
+  disk_gb="$(df -Pk "$parent" | awk 'NR==2 {print int($4 / 1024 / 1024)}')"
+  if [ "$disk_gb" -ge "$LAB_MIN_DISK_GB" ]; then
+    ok "${disk_gb} GB of disk free"
   else
-    bad "this machine and docker disagree on the time by ${skew}s"
+    bad "${disk_gb} GB of disk free; the lab needs ${LAB_MIN_DISK_GB} GB"
   fi
+else
+  bad "$parent cannot be written to; change LAB_DATA_DIR in .env"
+fi
+
+if [ -e "$DATA_DIR" ]; then
+  bad "$DATA_DIR already exists, so this would not be a clean start. Run down.sh first."
+else
+  ok "no data left from an earlier run"
 fi
 
 if [ "$problems" -gt 0 ]; then

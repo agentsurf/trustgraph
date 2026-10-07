@@ -7,7 +7,7 @@ As of 2026-10-07. Stages the work in `audit-service-implementation-v1.md`, which
 Ten stages, one per milestone M0 to M9. Each stage ends with something a person can check by hand, not only a passing test suite.
 
 - **Each stage states four things:** what it delivers, how it is tested automatically, what is true afterwards, and how a human checks it.
-- **Each stage ships a lab bundle:** a versioned, self-contained deployment that an outside tester can start on one machine with no source access and no cloud account. Section 4 describes it.
+- **Each stage ships a lab bundle:** one binary and a few scripts that an outside tester can start on one machine with no source access, no container runtime and no cloud account. Section 4 describes it.
 - **Nothing here is built yet.** Binary names (`auditd`, `audit-verify`, `audit-lint`, `audit-gen`) and the endpoints `/v1/chains`, `/v1/coverage` and `/v1/questions/...` come from the plan and the note. Every other flag, script, endpoint and port in this document is a proposal to fix in stage 0.
 
 ## 2. How to read a stage
@@ -53,7 +53,7 @@ Ten stages, one per milestone M0 to M9. Each stage ends with something a person 
 - Canonical JSON hashing with test vectors shared across languages.
 - `audit-lint` (validates events and class files) and `audit-gen` (generates SDK constructors).
 - Frozen attribute names, header names and the OCSF mapping field.
-- The lab skeleton from section 4: scripts, pinned images, an empty stack that starts and stops cleanly.
+- The lab skeleton from section 4: scripts that start and stop cleanly.
 
 **Automated tests**
 
@@ -103,14 +103,19 @@ Ten stages, one per milestone M0 to M9. Each stage ends with something a person 
 
 **Human test**
 
-1. Post the sample batch: `audit-sample send --direct --count 10`. *Expect:* an acknowledgement listing 10 accepted.
-2. Open the object storage console and browse `t/$TENANT/seg/`. *Expect:* one segment file. Download it; each line is readable JSON.
-3. Wait for the settle window, then browse `t/$TENANT/ckpt/`. *Expect:* a signed checkpoint. A copy exists in the anchor bucket.
-4. Run `audit-verify --tenant $TENANT`. *Expect:* pass, with segment and event counts.
-5. Download the segments to a folder, change one character in one line, run `audit-verify --segments-dir ./copy`. *Expect:* failure naming that segment.
-6. Try to delete or overwrite the segment in the console. *Expect:* refused by object lock.
-7. Stop the database container. Post another batch. *Expect:* still acknowledged. Start the database; the sealer catches up and a new checkpoint appears.
-8. Post one event with an unregistered class. *Expect:* the response marks it rejected with a reason, and an `audit.refusal` line is in the next segment.
+*(Amended 2026-10-07 for the single-binary lab. The exact commands are in `test/acceptance/stage-1.md`.)*
+
+1. Post the sample batch: `audit-sample send --direct --count 10`. *Expect:* `sent 10, accepted 10, rejected 0`.
+2. List the files under `$TRUSTGRAPH_DATA_DIR/evidence/t/$TENANT/seg/`. *Expect:* two segment files, one under `control` and one under `execution`. Decompressed with `zstd`, each line is readable JSON.
+3. Wait for the settle window, then list `.../ckpt/` in the evidence directory and in the anchor directory. *Expect:* the same signed checkpoint in both.
+4. Run `audit-verify --tenant $TENANT`. *Expect:* `verification passed`, with checkpoint, segment and event counts.
+5. Copy the segments to a folder, change one byte in one file, run `audit-verify --tenant $TENANT --segments-dir ./copy`. *Expect:* failure naming that segment.
+6. Try to overwrite a stored segment. *Expect:* refused, because the file is read-only. In production the bucket's object lock refuses it.
+7. Post one event with an unregistered class. *Expect:* the answer marks it rejected with a reason, and after sealing the verifier counts one more event: the `audit.refusal` record.
+8. Stop the service, start it, send again. *Expect:* sealing carries on from the same chain and verification passes.
+9. Delete one stored segment and verify. *Expect:* failure naming the missing segment. Reset the lab afterwards.
+
+Stopping the database while ingest keeps accepting cannot be shown in the lab, because SQLite lives inside the service. It is covered by the automated test against PostgreSQL, and by hand in the production shape of section 4.5.
 
 ### Stage 2. Collector distribution and SDKs (M2)
 
@@ -405,130 +410,117 @@ Ten stages, one per milestone M0 to M9. Each stage ends with something a person 
 
 ## 4. Fresh deployment and testing by outside parties
 
+> **Amended 2026-10-07.** The lab is now one binary with its default storage, not a set of containers. Docker is not needed. This replaces the earlier version of 4.1 to 4.5.
+
 The aim is that someone who has never seen the code gets the same system, in the same state, every time, and can tell without help whether it works.
 
 ### 4.1 What makes it reliable
 
 | Rule | Why |
 | --- | --- |
-| One versioned bundle per stage, with checksums and a signature | Testers know exactly what they ran, and a report names a version |
-| Container images pinned by digest, never by a moving tag | The same bundle gives the same software next month |
-| No source, no build tools, no cloud account needed | The test covers the product, not the tester's toolchain |
+| One versioned bundle per stage, with checksums | Testers know exactly what they ran, and a report names a version |
+| One binary, `auditd`, runs every role with SQLite and local directories | Nothing to install, so the test covers the product and not the tester's setup |
+| No source, no build tools, no container runtime, no cloud account | The same reason |
 | A preflight script that refuses to start on a bad machine | Environment problems fail in the first minute with a clear reason |
 | One command up, one command down, and down removes everything | Every run starts from nothing. No state leaks between testers |
-| Seeding is scripted and idempotent, with fixed identifiers | Expected results in the test script can be exact |
+| Seeding is scripted and can be run twice safely | A second run changes nothing |
 | Health is checked by the scripts, not by waiting | "It did not start" and "it is slow" are told apart |
 | A smoke test runs before any human test | A broken deployment is never mistaken for a product defect |
-| Lab timings are compressed and printed at start | Nobody waits six hours for a completeness horizon |
+| Lab timings are compressed and printed at start | Nobody waits hours for a settle window or a completeness horizon |
 | Every script writes to one log folder | A defect report always has the evidence attached |
 
-### 4.2 What the team must ship for this to work
-
-These are deliverables, added to the repository layout in the plan.
+### 4.2 What the team ships
 
 ```text
 deploy/lab/
-  compose.yaml            every service, images pinned by digest
-  .env.example            ports, lab timings, versions
+  .env.example            port, data directory, lab timings
   preflight.sh            checks the machine
-  up.sh  down.sh          start with health checks; stop and remove all data
-  seed.sh                 tenants, emitters, grants, sources; prints tokens
+  up.sh  down.sh          start with a health check; stop and remove all data
+  seed.sh                 tenants and an emitter credential; writes lab.env
   smoke.sh                end-to-end check, under two minutes
-  fault-suite.sh          the stage 3 suite
-  demo-agent.sh  demo-outbox.sh
-  scripts/                mock identity provider and vendor scenarios
-  collect-logs.sh         bundles logs and versions for a defect report
+  collect-logs.sh         bundles state and logs for a defect report
+  selftest.sh             runs all of the above twice from clean; part of `make check`
 test/acceptance/
-  stage-0.md ... stage-9.md   the human tests above, as checklists
+  stage-0.md ... stage-9.md   the human tests, as checklists
   results-template.md
-RELEASES/
-  audit-lab-<version>.tar.gz  SHA256SUMS  SHA256SUMS.sig
 ```
 
-**Services in the lab stack**
+`make bundle` builds `dist/audit-lab-<version>-<os>-<arch>.tar.gz` holding the binaries, the scripts, the checklists and `SHA256SUMS`.
 
-| Service | Stands in for | From stage |
+**What stands in for what**
+
+| In the lab | Stands in for | From stage |
 | --- | --- | --- |
-| MinIO, bucket created with object lock | Evidence log | 1 |
-| MinIO, second bucket | The customer-owned anchor for checkpoints | 1 |
-| PostgreSQL | Index, edges, entities, control plane | 1 |
-| `auditd ingest`, `sealer`, `worker`, `api` | The hosted service | 1, 1, 4, 4 |
-| Collector distribution | The local collector | 2 |
-| `audit-sample` and demo services | A customer's services | 1 |
-| Demo agent and tool gateway | An agent runtime | 5 |
-| Mock identity provider | An identity provider's audit log | 6 |
-| Mock vendor, demo outbox database | A system of record | 8 |
-| ClickHouse | Columnar queries | 9 |
+| `data/evidence/`, a local directory | The evidence log in object storage | 1 |
+| `data/anchor/`, a second directory | The customer-owned anchor for checkpoints | 1 |
+| `data/trustgraph.db`, SQLite | PostgreSQL | 1 |
+| `auditd all` | Ingest, sealer and later roles as separate services | 1 |
+| `audit-sample` | A customer's service | 1 |
 
-**Lab assumptions, where the design still has open decisions.** The service owns the evidence bucket and a second bucket plays the customer's anchor. The fail-closed defaults are the proposed set: grants, revocations, denials, approvals, irreversible actions and audit queries. The agent runtime and tool gateway are owned and instrumented. When those decisions are made, update the lab to match and note it in the release.
+**Lab assumptions, where the design still has open decisions.** The service owns the evidence store and a second directory plays the customer's anchor. The fail-closed defaults are the proposed set. When those decisions are made, update the lab to match and note it in the release.
 
-**Object lock in the lab.** Use governance mode with a retention of minutes, so that tamper tests are real but `down.sh` can remove the volumes. Production uses compliance mode. State this difference in the release notes so no tester reads lab retention as product behaviour.
+**What the lab does not show.** A local directory makes each object read-only but cannot refuse a delete by someone with shell access; in production the bucket's object lock does. The verifier detects either. The PostgreSQL and S3 configurations are covered by the automated tests, not by the lab.
 
 ### 4.3 Machine requirements
 
 | Need | Minimum |
 | --- | --- |
-| Operating system | macOS, Linux, or Windows with WSL 2 |
-| Container runtime | Docker Engine with Compose v2 |
-| CPU and memory | 4 cores, 8 GB free (16 GB from stage 9) |
-| Disk | 10 GB free |
-| Free ports | Listed in `.env.example`; all changeable there |
-| Network | Only to pull images once. Tests run offline after that |
-| Tools | `curl`, a terminal, a web browser. Nothing else |
+| Operating system | macOS or Linux, on the architecture the bundle was built for |
+| Disk | 1 GB free |
+| Free port | One, set in `.env` (default 4318) |
+| Network | None |
+| Tools | `bash`, `curl`, `tar`. Nothing else |
 
 ### 4.4 Steps for a tester
 
 **A. Get and check the bundle**
 
-1. Receive the bundle version to test, its download location and the public signing key, by a channel separate from the download.
-2. Download `audit-lab-<version>.tar.gz`, `SHA256SUMS` and `SHA256SUMS.sig` into a new empty folder.
-3. Verify the signature on `SHA256SUMS`, then the checksum of the archive. Stop if either fails.
-4. Unpack it. Read `RELEASE-NOTES.md`: the stage covered, known issues, lab timings.
+1. Receive the bundle and its `SHA256SUMS` by separate channels.
+2. Put the archive in a new empty folder and check its checksum. Stop if it differs.
+3. Unpack it and change into `deploy/lab/`.
 
 **B. Prepare a clean machine**
 
-5. Run `./preflight.sh`. It checks the runtime version, memory, disk, ports and clock. Fix what it reports and run it again until it passes.
-6. Run `./down.sh` once even on a first install. It removes any containers, volumes and networks left by an earlier run. *Expect:* "nothing left" at the end.
-7. Copy `.env.example` to `.env`. Change ports only if preflight said one is taken. Change nothing else.
+4. Run `./down.sh` once, even on a first install. *Expect:* `lab: nothing left`.
+5. Run `./preflight.sh`. Fix what it reports and run it again until it says `preflight: passed`.
+6. Change the port in `.env` only if preflight said it is taken. Change nothing else.
 
 **C. Start and seed**
 
-8. Run `./up.sh`. It pulls the pinned images, starts services in order and waits for each health check. *Expect:* a table with every service healthy and the printed lab timings. If a service is not healthy within the stated time, the script stops and names it.
-9. Run `./seed.sh`. *Expect:* it prints `$API`, `$TENANT`, a second tenant, and the tokens: auditor, service team, short-lived, staff, re-identification. It also writes them to `lab.env`. Running it twice changes nothing.
-10. Load them into the shell: `source lab.env`.
+7. Run `./up.sh`. *Expect:* the lab version, the lab timings, `service healthy` and `lab: up`. If the service is not healthy the script stops and prints the end of its log.
+8. Run `./seed.sh`. *Expect:* the tenant ids and `lab: seeded`. Running it twice changes nothing.
+9. Load the values: `source lab.env`.
 
 **D. Prove the deployment before testing the product**
 
-11. Run `./smoke.sh`. It emits events through the SDK and collector, waits for a checkpoint, runs `audit-verify`, runs one query and checks that the query was itself recorded. *Expect:* every line passes, in under two minutes.
-12. If smoke fails, do not start the human tests. Run `./collect-logs.sh` and report it as a deployment defect.
+10. Run `./smoke.sh`. *Expect:* every line `ok` and `smoke: passed`, in under two minutes.
+11. If smoke fails, do not start the human tests. Run `./collect-logs.sh` and report a deployment defect.
 
 **E. Run the human tests**
 
-13. Open `test/acceptance/stage-<n>.md` for the stage in the release notes. Run all earlier stages' checklists first if the release notes ask for a full regression.
-14. Follow the steps in order. For each step, record pass or fail and paste the actual output in `results-template.md`.
-15. On a failure, run `./collect-logs.sh` straight away, before anything else changes, and note the file name beside the step. Then continue with the next step unless the checklist marks it as blocking.
-16. Do not repair, restart or reconfigure anything to get a step to pass. A step that needs help is a failed step.
+12. Open `test/acceptance/stage-<n>.md` for the stage under test.
+13. Follow the steps in order. Record pass or fail and paste the actual output in `results-template.md`.
+14. On a failure, run `./collect-logs.sh` straight away, before anything else changes, and note the file name beside the step.
+15. Do not repair, restart or reconfigure anything to get a step to pass. A step that needs help is a failed step.
 
 **F. Reset and repeat**
 
-17. Run `./down.sh`. *Expect:* "nothing left".
-18. Repeat C to E once from clean. A stage is accepted only if two runs from clean give the same results. This is what catches defects that depend on leftover state or timing.
+16. Run `./down.sh`. *Expect:* `lab: nothing left`.
+17. Repeat B to E once from clean. A stage is accepted only if two runs from clean give the same results.
 
 **G. Report**
 
-19. Send back `results-template.md` and any log bundles. The report states the bundle version, operating system, runtime version, both run outcomes, and for each failure: the step, the expected result, the actual result and the log bundle.
-20. Separately list anything that passed but was unclear: a confusing message, a missing explanation, a step that needed guessing. These count.
+18. Send back `results-template.md` and any log bundles: the bundle version, operating system, both run outcomes, and for each failure the step, the expected result, the actual result and the log bundle.
+19. Separately list anything that passed but was unclear. These count.
 
-### 4.5 A hosted staging cell, for testers who should not run it locally
+### 4.5 The production shape, for testers who should see it
 
-Use this when the test is about the hosted service as a customer would meet it: real object storage, real object lock, real network between collector and ingest.
+Use this when the test is about the service as a customer would run it: PostgreSQL, S3 buckets with object lock, ingest and the sealer as separate processes.
 
-1. Provision a new cell from infrastructure code and the same image digests as the lab bundle. Never reuse a cell that developers have touched.
-2. Run the same `seed.sh` and `smoke.sh` against it. Smoke must pass before testers are invited.
-3. Give each tester party its own tenant, tokens that expire with the test window, and a collector package (node agent or sidecar) configured for that tenant.
-4. Testers install the collector on their own machine, run `audit-sample` and the demo scripts there, and follow the same stage checklists. Steps that need to stop a service component (ingest, sealer, database) are run by the operator on request and noted in the results.
-5. Give each party the anchor bucket location and the verifier, so they check custody themselves.
-6. At the end, destroy the cell. Keep only the testers' reports and the exported evidence packs.
+1. Create a PostgreSQL database and two buckets with object lock: one for the evidence log, one that the tester owns for the anchor.
+2. Set `TRUSTGRAPH_DB`, `TRUSTGRAPH_EVIDENCE` and `TRUSTGRAPH_ANCHOR`, and start `auditd ingest` and `auditd sealer` separately.
+3. Create the tenant and emitter with `auditd tenant create` and `auditd emitter create`, and run the same stage checklists.
+4. Give the tester the anchor bucket and `audit-verify`, so they check custody themselves.
 
 ### 4.6 When a stage is accepted
 
@@ -542,6 +534,6 @@ Use this when the test is about the hosted service as a customer would meet it: 
 
 - [ ] Fix the proposed names in stage 0: script names, `audit-sample` flags, the `/v1/events` lookup path, default ports.
 - [ ] Choose the lab timings (settle window, grace period, silence window, horizon) and print them in the release notes.
-- [ ] Decide who signs lab bundles and where the public key is published.
+- [ ] Decide who signs lab bundles and where the public key is published. Until then a bundle carries checksums only.
 - [ ] Decide whether the hosted staging cell is offered from stage 4 or only from stage 7.
 - [ ] Update the lab assumptions in 4.2 once the design's open decisions are made.

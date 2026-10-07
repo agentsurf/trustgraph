@@ -1,0 +1,191 @@
+// Package db opens the database that holds the control plane and the views.
+// SQLite is the default, so one binary works with nothing else installed;
+// PostgreSQL is the production choice. The same SQL runs on both.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	_ "modernc.org/sqlite"
+
+	"trustgraph/migrations"
+)
+
+const (
+	SQLite   = "sqlite"
+	Postgres = "postgres"
+)
+
+// DB is a database handle that knows its dialect.
+type DB struct {
+	*sql.DB
+	Dialect string
+}
+
+// Open connects and brings the schema up to date. The DSN is either
+// "sqlite:<path>" or a "postgres://" URL.
+func Open(ctx context.Context, dsn string) (*DB, error) {
+	var d *DB
+	switch {
+	case strings.HasPrefix(dsn, "sqlite:"):
+		path := strings.TrimPrefix(dsn, "sqlite:")
+		if path == "" {
+			return nil, errors.New("sqlite: needs a file path")
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+		// WAL lets readers run beside the one writer; a writer waits rather
+		// than failing when another holds the lock.
+		conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate")
+		if err != nil {
+			return nil, err
+		}
+		d = &DB{DB: conn, Dialect: SQLite}
+	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
+		conn, err := sql.Open("pgx", dsn)
+		if err != nil {
+			return nil, err
+		}
+		d = &DB{DB: conn, Dialect: Postgres}
+	default:
+		return nil, fmt.Errorf("database %q must be sqlite:<path> or a postgres:// URL", redact(dsn))
+	}
+	if err := d.PingContext(ctx); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("database is not reachable: %w", err)
+	}
+	if err := d.migrate(ctx); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func redact(dsn string) string {
+	if i := strings.Index(dsn, "@"); i >= 0 {
+		if j := strings.Index(dsn, "://"); j >= 0 && j < i {
+			return dsn[:j+3] + "…" + dsn[i:]
+		}
+	}
+	return dsn
+}
+
+func (d *DB) migrate(ctx context.Context) error {
+	dialect := goose.DialectSQLite3
+	if d.Dialect == Postgres {
+		dialect = goose.DialectPostgres
+	}
+	p, err := goose.NewProvider(dialect, d.DB, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("migrations: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
+		return fmt.Errorf("migrations: %w", err)
+	}
+	if d.Dialect == Postgres {
+		return d.rowLevelSecurity(ctx)
+	}
+	return nil
+}
+
+// rowLevelSecurity makes PostgreSQL itself refuse a row of another tenant.
+// A session sees only rows whose tenant_id equals the app.tenant_id setting,
+// which Tx sets. It is safe to run again.
+func (d *DB) rowLevelSecurity(ctx context.Context) error {
+	for _, table := range migrations.TenantTables {
+		stmts := []string{
+			fmt.Sprintf(`alter table %s enable row level security`, table),
+			fmt.Sprintf(`alter table %s force row level security`, table),
+			fmt.Sprintf(`drop policy if exists tenant_isolation on %s`, table),
+			fmt.Sprintf(`create policy tenant_isolation on %s using (tenant_id = current_setting('app.tenant_id', true)) with check (tenant_id = current_setting('app.tenant_id', true))`, table),
+		}
+		for _, s := range stmts {
+			if _, err := d.ExecContext(ctx, s); err != nil {
+				return fmt.Errorf("row-level security on %s: %w", table, err)
+			}
+		}
+	}
+	return nil
+}
+
+// Rebind turns ? placeholders into the dialect's form.
+func (d *DB) Rebind(query string) string {
+	if d.Dialect != Postgres {
+		return query
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range query {
+		if r == '?' {
+			n++
+			b.WriteString("$" + strconv.Itoa(n))
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// Tx is a transaction scoped to one tenant, or to the control plane.
+type Tx struct {
+	*sql.Tx
+	d *DB
+}
+
+func (t *Tx) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return t.Tx.ExecContext(ctx, t.d.Rebind(query), args...)
+}
+
+func (t *Tx) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.Tx.QueryContext(ctx, t.d.Rebind(query), args...)
+}
+
+func (t *Tx) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	return t.Tx.QueryRowContext(ctx, t.d.Rebind(query), args...)
+}
+
+// TenantTx runs fn in a transaction that can see only one tenant's rows. Only
+// one such transaction per tenant runs at a time, so a tenant's chain has one
+// writer.
+func (d *DB) TenantTx(ctx context.Context, tenant string, fn func(tx *Tx) error) error {
+	return d.tx(ctx, tenant, fn)
+}
+
+// ControlTx runs fn in a transaction for the control plane. On PostgreSQL it
+// sees no tenant data at all, because no tenant is set.
+func (d *DB) ControlTx(ctx context.Context, fn func(tx *Tx) error) error {
+	return d.tx(ctx, "", fn)
+}
+
+func (d *DB) tx(ctx context.Context, tenant string, fn func(tx *Tx) error) error {
+	raw, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	tx := &Tx{Tx: raw, d: d}
+	defer raw.Rollback()
+	if d.Dialect == Postgres {
+		if tenant != "" {
+			if _, err := raw.ExecContext(ctx, `select set_config('app.tenant_id', $1, true)`, tenant); err != nil {
+				return err
+			}
+			if _, err := raw.ExecContext(ctx, `select pg_advisory_xact_lock(hashtext($1))`, "tenant:"+tenant); err != nil {
+				return err
+			}
+		}
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return raw.Commit()
+}

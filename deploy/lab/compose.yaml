@@ -1,4 +1,0 @@
-# The lab stack. Each stage adds the services it delivers, with images pinned
-# by digest. Stage 0 delivers contracts and tools only, so there are none yet.
-name: trustgraph-lab
-services: {}

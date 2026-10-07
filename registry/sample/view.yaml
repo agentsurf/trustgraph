@@ -1,0 +1,11 @@
+class: sample.view
+version: 1
+owner: lab
+description: A sample read, used by the lab's sample emitter. May be dropped under pressure.
+retention_class: execution
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  page: {type: string, required: true}
+sensitive: []

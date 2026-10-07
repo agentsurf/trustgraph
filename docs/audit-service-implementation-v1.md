@@ -4,10 +4,12 @@ As of 2026-10-07. Implements `audit-service-design-v1.md`. Section marks such as
 
 ## 1. Summary
 
-Write the service in Go, carry events as OTLP through an OpenTelemetry Collector distribution, and store them in S3-compatible object storage with PostgreSQL as the first index.
+> **Amended 2026-10-07.** One binary must run everything for testing, so the default database is SQLite and the default evidence store is a local directory. PostgreSQL and S3-compatible storage are the production configuration. Changed lines are marked *(amended)*.
+
+Write the service in Go, carry events as OTLP through an OpenTelemetry Collector distribution, and store them in write-once object storage with a relational database as the first index. *(amended)* By default that is a local directory and SQLite, so a single binary works with nothing else installed. Production configures S3-compatible storage with object lock and PostgreSQL.
 
 - **Three things you build:** thin SDKs, a few collector components, and one server binary with four roles.
-- **Two things you run at the start:** object storage and PostgreSQL. A columnar engine arrives with the analytics questions.
+- **Nothing to run for testing:** *(amended)* one `auditd` binary with SQLite and a local evidence directory. **Two things you run in production:** object storage and PostgreSQL. A columnar engine arrives with the analytics questions.
 - **Not in the stack:** a message broker, a graph database, a custom wire protocol, a hand-written agent.
 - **Ten milestones.** Any service can use the product after milestone 4. The agent pack is milestones 5 to 8.
 
@@ -20,20 +22,20 @@ Write the service in Go, carry events as OTLP through an OpenTelemetry Collector
 | Collector | OpenTelemetry Collector distribution, hand-written agent, Fluent Bit or Vector | **Collector distribution** built with the collector builder, plus your own Go components | Receivers, queueing and operations knowledge already exist. You add only validation, redaction, signing and the export to ingest |
 | SDK shape | Thin emitter per language, full SDK per language, OpenTelemetry Logs SDK as is | **Thin emitter**, generated from the class registry | About 200 lines each. The default OpenTelemetry export path batches and can drop, so the emit call is your own |
 | First SDK languages | Go, Python, TypeScript, Java | **Python and TypeScript**, then Go, then Java | Agent frameworks are mostly Python and TypeScript |
-| Evidence log | Object storage segments, Kafka or Redpanda, NATS JetStream, PostgreSQL rows | **S3-compatible object storage with object lock** | One dependency on the write path. Write-once enforced by the store. No broker to operate |
+| Evidence log | Object storage segments, Kafka or Redpanda, NATS JetStream, PostgreSQL rows | **S3-compatible object storage with object lock** in production; **a local directory** by default *(amended)* | One dependency on the write path. Write-once enforced by the store. No broker to operate. The directory store writes each object once and makes it read-only; it cannot stop someone with shell access, which the verifier detects |
 | Segment format | Line-delimited canonical JSON, Protobuf, Parquet | **Canonical JSON lines, compressed** | An auditor can read and re-hash it with any tool |
 | Hash input | Canonical JSON (RFC 8785), deterministic Protobuf, CBOR | **Canonical JSON** | Stable across languages. Protobuf encoding is not canonical |
 | Tamper evidence | Hash chain per event, hash tree per segment with chained roots, external transparency log | **Hash tree per segment, chained roots, signed checkpoints** | No single serial writer. Short inclusion proofs. One signature per checkpoint |
 | Signing | Ed25519 with cloud key service, HMAC, customer-held key | **Ed25519 behind a `Signer` interface** | Swappable for a customer-held key |
-| Hot index, edges, entities | PostgreSQL, ClickHouse, OpenSearch, ScyllaDB | **PostgreSQL**, partitioned by receipt time | Point lookups, range types for validity, recursive queries for chains. It is a view, so the choice is reversible. *Trigger to revisit:* index writes fall behind the sealer |
+| Hot index, edges, entities | PostgreSQL, SQLite, ClickHouse, OpenSearch, ScyllaDB | **SQLite by default, PostgreSQL in production** *(amended)* | Point lookups and recursive queries for chains on both. The same SQL runs on each, so validity is two columns, not a range type, and partitioning is a PostgreSQL-only addition. It is a view, so the choice is reversible. *Trigger to revisit:* index writes fall behind the sealer |
 | Columnar store | Parquet files with ClickHouse, Parquet with DuckDB, a customer's warehouse | **Parquet in object storage, ClickHouse to query** | Added at milestone 9. Files are written from the evidence log, so the engine can change |
 | Outbox capture | A small Go relay polling the outbox table, Debezium, database logical replication | **Go relay**, shipped as a collector receiver | No extra runtime. Teams that already run Debezium can feed the collector from it |
 | Class registry format | YAML files in a repository, database-only, a schema registry product | **YAML in a repository, compiled into the database** | Adding a class is a reviewed change. SDK code is generated from the same files |
 | Semantic vocabulary | Own taxonomy, OCSF, CloudEvents | **CloudEvents names for the envelope, OCSF mapping per class, own namespace for agent classes** | Shortens security reviews and SIEM export. Keeps the agent vocabulary yours |
 | API | REST, gRPC, GraphQL | **REST on `net/http`** with an OpenAPI file | The surface is named questions and point lookups |
-| Database access and migrations | `pgx` with `sqlc`, an ORM; `goose`, `golang-migrate` | **`pgx`, `sqlc`, `goose`** | Typed plain SQL. As-of and recursive queries fight an ORM |
+| Database access and migrations | `pgx` with `sqlc`, `database/sql`, an ORM; `goose`, `golang-migrate` | **Plain SQL through `database/sql`, with `pgx` and a pure-Go SQLite driver; `goose`** *(amended)* | One set of queries for both engines, and no C compiler needed to build. As-of and recursive queries fight an ORM |
 | Pack mechanism | Go interfaces compiled in, out-of-process plugins, WebAssembly | **Compiled in** | *Trigger:* customers authoring their own linkers |
-| Tenancy | Database per tenant, shared tables with row-level security | **Shared tables, row-level security, storage prefix and key per tenant** | Simplest to operate. A tenant maps to one cell |
+| Tenancy | Database per tenant, shared tables with row-level security | **Shared tables, storage prefix and key per tenant. Row-level security on PostgreSQL** *(amended)* | Simplest to operate. A tenant maps to one cell. Every query also filters by tenant, which is the only guard on SQLite |
 | Identifiers | UUIDv7, ULID | **UUIDv7** | Time-ordered, generated at the source |
 | UI | None, server-rendered templates, single-page app | **API and CLI first, then server-rendered pages** | First users need the chain view, coverage and exports |
 
@@ -168,7 +170,9 @@ For each unsealed segment, in order: hash each line, build the tree, compute `ro
 
 ### 5.3 Database schema
 
-Every table has `tenant_id` and row-level security. All are views of the evidence log except the control-plane tables marked (cp).
+Every table has `tenant_id`, and on PostgreSQL row-level security. All are views of the evidence log except the control-plane tables marked (cp).
+
+*(amended)* The listing below is the PostgreSQL shape the plan started from. The migrations in `migrations/` are the source of truth: they use types both engines share (text for ids, hashes and timestamps; two columns in place of a range), and add tables the sealer needs to mark duplicates.
 
 ```sql
 create table classes (                                   -- (cp) compiled from registry/
@@ -263,7 +267,7 @@ where e.asserted_at <= :t
 2. Refusals: reject with the standard partial-success response and write an `audit.refusal` record.
 3. `auditd sealer`: ordering, dedupe, hash tree, chained root, signed checkpoint, copy to the customer's anchor location.
 4. `audit-verify`: recompute roots from segments and check signatures.
-5. Object lock on the bucket; local development with MinIO.
+5. Object lock on the bucket in production; a local directory by default *(amended)*. `auditd` refuses an S3 bucket without object lock.
 
 **Done when:** altering one byte of a segment makes `audit-verify` fail and name the segment, and stopping the database does not stop ingest.
 

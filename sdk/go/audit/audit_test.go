@@ -69,6 +69,13 @@ func samples(t *testing.T) []Draft {
 		func() (Draft, error) {
 			return ResolutionOverride(ResolutionOverrideParams{Core: core, EntityID: "ent-1", System: "slack", ExternalID: "U123", Relation: "same-as", Reason: "confirmed by HR"})
 		},
+		func() (Draft, error) {
+			amount := 12.5
+			return SampleAction(SampleActionParams{Core: core, Operation: "transfer", Amount: &amount})
+		},
+		func() (Draft, error) {
+			return SampleView(SampleViewParams{Core: core, Page: "/home"})
+		},
 	}
 	var out []Draft
 	for _, b := range build {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bundles versions, service state and logs for a defect report.
+# Bundles versions, service state and logs for a defect report. Run it straight
+# after a failure, before anything else changes.
 . "$(dirname "$0")/lib.sh"
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -12,11 +13,22 @@ mkdir -p "$out" "$LOG_DIR"
   echo "lab version: ${LAB_VERSION:-unknown}"
   echo "collected:   $stamp"
   echo "system:      $(uname -a)"
-  docker version --format 'docker:      {{.Server.Version}}' 2>&1 || true
-  echo "compose:     $(docker compose version --short 2>&1 || true)"
-} > "$out/versions.txt"
-compose ps --all > "$out/services.txt" 2>&1 || true
-compose logs --no-color --timestamps > "$out/logs.txt" 2>&1 || true
+  echo "data:        $DATA_DIR"
+  echo "ingest:      $TRUSTGRAPH_ENDPOINT"
+  echo "timings:     settle $LAB_SETTLE, seal every $LAB_SEAL_INTERVAL"
+  if pid="$(service_pid)"; then echo "service:     running, pid $pid"; else echo "service:     not running"; fi
+  if healthy; then echo "health:      ok"; else echo "health:      no answer"; fi
+} > "$out/state.txt"
+[ -f "$SERVICE_LOG" ] && cp "$SERVICE_LOG" "$out/auditd.log"
+# File names and sizes only: evidence content stays where it is.
+if [ -d "$DATA_DIR" ]; then
+  (cd "$DATA_DIR" && find . -type f -exec ls -l {} \; | awk '{print $5, $NF}' | sort -k2) > "$out/files.txt" 2>&1 || true
+fi
+if [ -f "$LAB_ENV_OUT" ]; then
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  "$LAB_BIN/audit-verify" > "$out/verify.txt" 2>&1 || true
+fi
 
 bundle="$LOG_DIR/lab-logs-$stamp.tar.gz"
 tar -czf "$bundle" -C "$work" "lab-logs-$stamp"

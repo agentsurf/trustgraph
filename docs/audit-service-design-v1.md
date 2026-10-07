@@ -369,6 +369,8 @@ A service with no pack still gets the contract, completeness accounting, search,
 
 ## 8. Open decisions
 
+> **Decided 2026-10-07.** The service ships as one binary that runs every role. With no settings it keeps the evidence log and the anchor in local directories and the views in SQLite, so it can be tested with nothing else installed. Production configures S3-compatible storage with object lock and PostgreSQL. Nothing above changes: the evidence log is still the only source of truth, ingest still depends on it alone, and every view is still rebuildable.
+
 - [ ] **Whose bucket holds the evidence?** The service's, or one the customer owns. A customer-owned bucket puts the truth in their account.
 - [ ] **Collector placement.** One per machine by default, a sidecar on shared machines. Serverless functions need a direct path, which is weaker.
 - [ ] **Which classes are fail-closed by default?** Proposed: grants, revocations, denials, approvals, irreversible actions, and audit queries.

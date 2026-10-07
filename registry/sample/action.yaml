@@ -1,0 +1,13 @@
+class: sample.action
+version: 1
+owner: lab
+description: A sample irreversible action, used by the lab's sample emitter.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  operation: {type: string, required: true}
+  amount:    {type: number}
+  note:      {type: string}
+sensitive: [note]

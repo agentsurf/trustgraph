@@ -8,3 +8,8 @@ __pycache__/
 deploy/lab/.env
 deploy/lab/lab.env
 deploy/lab/logs/
+deploy/lab/run/
+deploy/lab/data/
+deploy/lab/bin/
+/dist/
+trustgraph-data/

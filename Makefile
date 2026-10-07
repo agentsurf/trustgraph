@@ -1,5 +1,19 @@
 # Everything a change must pass. `make check` is what CI runs.
-.PHONY: build gen lint vectors test test-go test-python test-typescript lab-selftest check clean
+.PHONY: build gen lint vectors test test-go test-python test-typescript lab-selftest check bundle clean
+
+# The database tests always run on SQLite. They also run on PostgreSQL when
+# one is reachable, and the store tests on S3 when an endpoint is given:
+#   TRUSTGRAPH_TEST_POSTGRES=postgres://localhost/postgres
+#   TRUSTGRAPH_TEST_S3_ENDPOINT=127.0.0.1:9000  (with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)
+ifndef TRUSTGRAPH_TEST_POSTGRES
+ifeq ($(shell pg_isready -q 2>/dev/null && echo up),up)
+export TRUSTGRAPH_TEST_POSTGRES := postgres://localhost/postgres
+endif
+endif
+
+VERSION ?= $(shell sed -n 's/^LAB_VERSION=//p' deploy/lab/.env.example)
+PLATFORM := $(shell go env GOOS)-$(shell go env GOARCH)
+BUNDLE := audit-lab-$(VERSION)-$(PLATFORM)
 
 build:
 	go build -o bin/ ./cmd/...
@@ -28,13 +42,29 @@ sdk/typescript/node_modules: sdk/typescript/package-lock.json
 test-typescript: sdk/typescript/node_modules
 	cd sdk/typescript && npx tsc --noEmit && node --test "test/**/*.test.ts"
 
-lab-selftest:
+lab-selftest: build
 	./deploy/lab/selftest.sh
 
 test: test-go test-python test-typescript
 
 check: lint vectors test lab-selftest
-	@echo "check: passed"
+	@echo "check: passed (SQLite$(if $(TRUSTGRAPH_TEST_POSTGRES),$(comma) PostgreSQL,; PostgreSQL not tested)$(if $(TRUSTGRAPH_TEST_S3_ENDPOINT),$(comma) S3,; S3 not tested))"
+
+comma := ,
+
+# The lab bundle for outside testers: binaries, scripts, checklists, checksums.
+bundle:
+	rm -rf dist/$(BUNDLE)
+	mkdir -p dist/$(BUNDLE)/deploy/lab/bin dist/$(BUNDLE)/test dist/$(BUNDLE)/docs
+	CGO_ENABLED=0 go build -trimpath -o dist/$(BUNDLE)/deploy/lab/bin/ ./cmd/auditd ./cmd/audit-verify ./cmd/audit-sample
+	cp deploy/lab/*.sh deploy/lab/.env.example dist/$(BUNDLE)/deploy/lab/
+	rm dist/$(BUNDLE)/deploy/lab/selftest.sh
+	cp -R test/acceptance dist/$(BUNDLE)/test/
+	cp docs/audit-service-staged-delivery-v1.md dist/$(BUNDLE)/docs/
+	cd dist/$(BUNDLE) && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS
+	tar -czf dist/$(BUNDLE).tar.gz -C dist $(BUNDLE)
+	cd dist && shasum -a 256 $(BUNDLE).tar.gz > $(BUNDLE).tar.gz.sha256
+	@echo "wrote dist/$(BUNDLE).tar.gz"
 
 clean:
-	rm -rf bin
+	rm -rf bin dist

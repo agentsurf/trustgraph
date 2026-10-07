@@ -1,0 +1,15 @@
+// Package migrations holds the database schema. Every statement runs on both
+// SQLite, the default, and PostgreSQL.
+package migrations
+
+import "embed"
+
+// FS holds the migration files.
+//
+//go:embed *.sql
+var FS embed.FS
+
+// TenantTables lists the tables that hold tenants' data. On PostgreSQL each
+// gets row-level security. Control-plane tables are not listed: the service
+// reads them across tenants, for example to load emitter credentials.
+var TenantTables = []string{"segments", "checkpoints", "sealed_events", "duplicates"}

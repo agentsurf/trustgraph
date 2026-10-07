@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -472,8 +474,14 @@ func Load(dir string) (*Registry, []Problem) {
 	if !info.IsDir() {
 		return nil, []Problem{{dir, "not a directory"}}
 	}
+	return LoadFS(os.DirFS(dir), dir)
+}
+
+// LoadFS is Load over any file system, such as the registry embedded in a
+// binary. name labels problems.
+func LoadFS(fsys fs.FS, name string) (*Registry, []Problem) {
 	var files []string
-	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -483,25 +491,25 @@ func Load(dir string) (*Registry, []Problem) {
 		return nil
 	})
 	if err != nil {
-		return nil, []Problem{{dir, err.Error()}}
+		return nil, []Problem{{name, err.Error()}}
 	}
 	sort.Strings(files)
 	if len(files) == 0 {
-		return nil, []Problem{{dir, "no class files found"}}
+		return nil, []Problem{{name, "no class files found"}}
 	}
 
 	r := &Registry{byKey: map[string]*Class{}, latest: map[string]int{}}
 	var probs []Problem
 	h := sha256.New()
 	versions := map[string][]int{}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
+	for _, rel := range files {
+		f := path.Join(filepath.ToSlash(name), rel)
+		data, err := fs.ReadFile(fsys, rel)
 		if err != nil {
 			probs = append(probs, Problem{f, err.Error()})
 			continue
 		}
-		rel, _ := filepath.Rel(dir, f)
-		fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(data))
+		fmt.Fprintf(h, "%s\x00%d\x00", rel, len(data))
 		h.Write(data)
 
 		c, ps := parseClass(f, data)
@@ -509,7 +517,7 @@ func Load(dir string) (*Registry, []Problem) {
 		if c == nil || c.Name == "" || c.Version == 0 {
 			continue
 		}
-		if msg := checkFileName(dir, f, c); msg != "" {
+		if msg := checkFileName(rel, c); msg != "" {
 			probs = append(probs, Problem{f, msg})
 		}
 		k := key(c.Name, c.Version)
@@ -549,9 +557,8 @@ func Load(dir string) (*Registry, []Problem) {
 
 // checkFileName ties a class to its file: registry/<pack>/<stem>[.vN].yaml,
 // where <stem> is the class name, with the pack prefix optional.
-func checkFileName(dir, file string, c *Class) string {
-	rel, _ := filepath.Rel(dir, file)
-	parts := strings.Split(filepath.ToSlash(rel), "/")
+func checkFileName(rel string, c *Class) string {
+	parts := strings.Split(rel, "/")
 	if len(parts) != 2 {
 		return "class files live one level down, in registry/<pack>/"
 	}
