@@ -1,0 +1,15 @@
+class: audit.tombstone
+version: 1
+owner: audit-platform
+description: Evidence was deleted under a retention rule. Names what went and under which rule.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  segments:        {type: string_list, required: true, description: "The segment keys removed"}
+  retention_class: {type: enum, values: [control, execution, payload, derived], required: true}
+  rule:            {type: string, required: true, description: "The retention rule applied"}
+  rule_version:    {type: integer, required: true}
+  event_count:     {type: integer, required: true}
+sensitive: []

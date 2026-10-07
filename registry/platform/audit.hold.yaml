@@ -1,0 +1,14 @@
+class: audit.hold
+version: 1
+owner: audit-platform
+description: A legal hold was placed or released. A hold overrides retention.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  hold_id:   {type: string, required: true}
+  operation: {type: enum, values: [placed, released], required: true}
+  scope:     {type: object, required: true, description: "What the hold covers"}
+  reason:    {type: string}
+sensitive: []

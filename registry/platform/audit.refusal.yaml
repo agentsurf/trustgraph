@@ -1,0 +1,19 @@
+class: audit.refusal
+version: 1
+owner: audit-platform
+description: Ingest refused an event. Explains the sequence hole the refusal leaves.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  emitter_instance: {type: string, required: true, description: "The emitter whose event was refused"}
+  refused_class:    {type: string, required: true, description: "The class the event named, as written"}
+  refused_seq:      {type: integer, description: "The refused event's sequence number, when it carried a usable one"}
+  refused_id:       {type: string, description: "The refused event's id, when it had one"}
+  reason:
+    type: enum
+    values: [unregistered_class, unknown_version, invalid_core, invalid_extension, wrong_tenant, bad_signature]
+    required: true
+  detail:           {type: string}
+sensitive: []

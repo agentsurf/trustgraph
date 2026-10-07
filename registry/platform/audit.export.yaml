@@ -1,0 +1,14 @@
+class: audit.export
+version: 1
+owner: audit-platform
+description: Events or an evidence pack leaving the service.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: api_activity
+extension:
+  scope:       {type: object, required: true, description: "The scope exported"}
+  format:      {type: enum, values: [jsonl, ocsf, pack], required: true}
+  with_proofs: {type: boolean, required: true}
+  destination: {type: string, description: "Where the export was sent"}
+sensitive: []

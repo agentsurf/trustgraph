@@ -1,0 +1,14 @@
+class: audit.query
+version: 1
+owner: audit-platform
+description: A read of the audit log. Recorded before any result is returned.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: api_activity
+extension:
+  query:    {type: string, required: true, description: "The lookup or question asked, as submitted"}
+  scope:    {type: object, required: true, description: "The scope the read covered"}
+  question: {type: string, description: "The named question, when the read was one"}
+  as_of:    {type: timestamp, description: "The as-of time of the answer"}
+sensitive: []

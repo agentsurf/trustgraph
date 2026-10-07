@@ -1,0 +1,13 @@
+class: audit.staff_access
+version: 1
+owner: audit-platform
+description: The service's own staff read tenant audit data. Written to the tenant's log.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: api_activity
+extension:
+  scope:  {type: object, required: true, description: "The scope the staff member could read"}
+  reason: {type: string, required: true}
+  ticket: {type: string, description: "The support or incident reference"}
+sensitive: []

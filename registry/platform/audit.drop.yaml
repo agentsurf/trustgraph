@@ -1,0 +1,16 @@
+class: audit.drop
+version: 1
+owner: audit-platform
+description: A collector or emitter shed fail-open events under pressure. Carries the count.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  emitter_instance: {type: string, required: true, description: "The emitter whose events were dropped"}
+  dropped_class:    {type: string, required: true}
+  first_seq:        {type: integer, required: true}
+  last_seq:         {type: integer, required: true}
+  count:            {type: integer, required: true}
+  reason:           {type: enum, values: [spool_full, collector_unavailable], required: true}
+sensitive: []

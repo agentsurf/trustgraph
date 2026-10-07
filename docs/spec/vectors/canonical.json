@@ -1,0 +1,58 @@
+[
+  {
+    "name": "rfc8785-example",
+    "input": "{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}",
+    "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+    "sha256": "2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb"
+  },
+  {
+    "name": "rfc8785-key-order-utf16",
+    "input": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+    "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+    "sha256": "5e321556d22018a9656991a9e94f77ec175fa193e52a2429d312f8419ec8b08c"
+  },
+  {
+    "name": "numbers",
+    "input": "[0,-0,-0.0,1,-1,1.5,100,1e21,1e-7,0.000001,1.2345678901234568e20,9007199254740991,-9007199254740991,5e-324,1.7976931348623157e308,0.1,0.30000000000000004,1e20,4.50,2e-3,25.0,1E+2,999999999999999900000,1e-6,123.456e-2,9007199254740993,123456789012345680000]",
+    "canonical": "[0,0,0,1,-1,1.5,100,1e+21,1e-7,0.000001,123456789012345680000,9007199254740991,-9007199254740991,5e-324,1.7976931348623157e+308,0.1,0.30000000000000004,100000000000000000000,4.5,0.002,25,100,999999999999999900000,0.000001,1.23456,9007199254740992,123456789012345680000]",
+    "sha256": "fcbb42518343b94cdd0348c195e1f4aeab2522ea1076d6079e40b20b06873cb0"
+  },
+  {
+    "name": "strings",
+    "input": "[\"\\u0000\",\"\\u001f\",\"\\u007f\",\"\\\"\",\"\\\\\",\"\\/\",\"\\b\\f\\n\\r\\t\",\"\\u00e9\",\"\\u2028\",\"\\ud83d\\ude00\",\"<&>\"]",
+    "canonical": "[\"\\u0000\",\"\\u001f\",\"\",\"\\\"\",\"\\\\\",\"/\",\"\\b\\f\\n\\r\\t\",\"é\",\" \",\"😀\",\"<&>\"]",
+    "sha256": "c804d06c8588059326a64090a4a8bc1db5e4b29da09c206d73e16b176a00b102"
+  },
+  {
+    "name": "nesting-and-empties",
+    "input": "{ \"b\" : [ ], \"a\" : { }, \"c\" : [ { \"z\" : 1, \"y\" : null } ], \"\" : \"empty key\", \"A\" : false }",
+    "canonical": "{\"\":\"empty key\",\"A\":false,\"a\":{},\"b\":[],\"c\":[{\"y\":null,\"z\":1}]}",
+    "sha256": "d934e213344f89456d8c504e7b630b79ce881bb08686f136990ac24bb3aa0e91"
+  },
+  {
+    "name": "event-audit-query",
+    "input": "{\n  \"id\": \"0199be2f-6a00-7c3a-9f41-2b6d8e0a1c55\",\n  \"class\": \"audit.query\",\n  \"class_version\": 1,\n  \"tenant\": \"0199be00-0000-7000-8000-00000000ac3e\",\n  \"source_id\": \"audit-api\",\n  \"emitter_instance\": \"audit-api-7d9f\",\n  \"emitter_seq\": 4471,\n  \"event_time\": \"2026-10-06T14:02:00.250Z\",\n  \"principal\": [{\"kind\": \"human\", \"id\": \"alice@acme.test\", \"system\": \"okta\"}],\n  \"action\": \"audit.query\",\n  \"outcome\": \"attempted\",\n  \"resource\": \"events\",\n  \"authority\": \"grant-0042\",\n  \"correlation\": {\"trace_id\": \"4bf92f3577b34da6a3ce929d0e0e4736\", \"span_id\": \"00f067aa0ba902b7\", \"chain_id\": \"0199be2f-69ff-7000-8000-000000000001\", \"request_id\": \"0199be2f-69ff-7000-8000-000000000001.00f067aa0ba902b7\"},\n  \"extension\": {\"query\": \"principal=alice\", \"scope\": {\"service\": \"crm\", \"days\": 30}, \"as_of\": \"2026-10-06T14:02:00Z\"}\n}",
+    "canonical": "{\"action\":\"audit.query\",\"authority\":\"grant-0042\",\"class\":\"audit.query\",\"class_version\":1,\"correlation\":{\"chain_id\":\"0199be2f-69ff-7000-8000-000000000001\",\"request_id\":\"0199be2f-69ff-7000-8000-000000000001.00f067aa0ba902b7\",\"span_id\":\"00f067aa0ba902b7\",\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\"},\"emitter_instance\":\"audit-api-7d9f\",\"emitter_seq\":4471,\"event_time\":\"2026-10-06T14:02:00.250Z\",\"extension\":{\"as_of\":\"2026-10-06T14:02:00Z\",\"query\":\"principal=alice\",\"scope\":{\"days\":30,\"service\":\"crm\"}},\"id\":\"0199be2f-6a00-7c3a-9f41-2b6d8e0a1c55\",\"outcome\":\"attempted\",\"principal\":[{\"id\":\"alice@acme.test\",\"kind\":\"human\",\"system\":\"okta\"}],\"resource\":\"events\",\"source_id\":\"audit-api\",\"tenant\":\"0199be00-0000-7000-8000-00000000ac3e\"}",
+    "sha256": "469f18cb35c6fab49f556710a2dd51add857ac9c7b00e7322347acb515b978b3"
+  },
+  {
+    "name": "refused-lone-high-surrogate",
+    "input": "\"\\ud800\"",
+    "refused": true
+  },
+  {
+    "name": "refused-lone-low-surrogate",
+    "input": "[\"\\udc00\"]",
+    "refused": true
+  },
+  {
+    "name": "refused-reversed-surrogates",
+    "input": "{\"k\":\"\\udc00\\ud800\"}",
+    "refused": true
+  },
+  {
+    "name": "refused-high-surrogate-then-text",
+    "input": "\"\\ud83dx\"",
+    "refused": true
+  }
+]

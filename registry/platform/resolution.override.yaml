@@ -1,0 +1,18 @@
+class: resolution.override
+version: 1
+owner: audit-platform
+description: An operator bound an identifier to an entity by hand.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  entity_id:   {type: string, required: true}
+  system:      {type: string, required: true}
+  external_id: {type: string, required: true}
+  relation:    {type: enum, values: [same-as, owned-by], required: true}
+  reason:      {type: string, required: true}
+  valid_from:  {type: timestamp}
+  valid_to:    {type: timestamp}
+  supersedes:  {type: string, description: "The alias this binding replaces"}
+sensitive: []

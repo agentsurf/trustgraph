@@ -1,0 +1,14 @@
+class: audit.reidentify
+version: 1
+owner: audit-platform
+description: A sensitive field was decrypted under its own grant.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: api_activity
+extension:
+  event_id: {type: string, required: true, description: "The event whose field was decrypted"}
+  field:    {type: string, required: true, description: "The field decrypted"}
+  reason:   {type: string, required: true}
+  approver: {type: string, description: "The second person, where two are required"}
+sensitive: []

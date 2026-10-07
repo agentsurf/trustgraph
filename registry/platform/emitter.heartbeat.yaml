@@ -1,0 +1,13 @@
+class: emitter.heartbeat
+version: 1
+owner: audit-platform
+description: An emitter's last sequence number per class, so a quiet emitter and a dead one look different.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  last_seq: {type: object, required: true, description: "Class name to the last sequence number issued"}
+  state:    {type: enum, values: [running, final], required: true, description: "final is sent on a clean stop"}
+  dropped:  {type: integer, description: "Fail-open events dropped since the last heartbeat"}
+sensitive: []
