@@ -30,6 +30,10 @@ else
   staff_out="$(grant --tenant lab --grantee sre@vendor.example --staff --reason "lab support case 1" --ttl 1h)"
   other_grant_out="$(grant --tenant other --grantee auditor@other.example --ttl 24h)"
   operator_out="$(grant --tenant lab --grantee operator@lab.example --operator --reason "lab identity corrections" --ttl 24h)"
+  # Two people who may decrypt sensitive fields, and one field that takes both.
+  reid_out="$(grant --tenant lab --grantee investigator@lab.example --reidentify --reason "lab case 1" --ttl 24h)"
+  reid2_out="$(grant --tenant lab --grantee supervisor@lab.example --reidentify --reason "lab case 1" --ttl 24h)"
+  "$LAB_BIN/auditd" two-person --tenant lab --class sample.action --field note --by lab-seed >/dev/null
   # Pull connectors: the service reads two third parties' audit logs.
   "$LAB_BIN/auditd" connector add --tenant lab --name idp --kind idp-audit --url "http://$LAB_MOCK/idp/audit" >/dev/null
   "$LAB_BIN/auditd" connector add --tenant lab --name agent-registry --kind agent-registry --url "http://$LAB_MOCK/registry/audit" >/dev/null
@@ -82,6 +86,8 @@ export SHORT_TOKEN="$(value "$short_out" token)"
 export STAFF_TOKEN="$(value "$staff_out" token)"
 export OTHER_TOKEN="$(value "$other_grant_out" token)"
 export OPERATOR_TOKEN="$(value "$operator_out" token)"
+export REID_TOKEN="$(value "$reid_out" token)"
+export REID2_TOKEN="$(value "$reid2_out" token)"
 # The mock identity provider and agent registry, and where their records are.
 export MOCK="http://$LAB_MOCK"
 export MOCK_DIR="$MOCK_DIR"
@@ -124,7 +130,7 @@ say "OTHER_TENANT   $OTHER_TENANT"
 say "collector      $TRUSTGRAPH_COLLECTOR (pid $(running_pid collector)), signing key $COLLECTOR_KEY_ID"
 say "ingest         $TRUSTGRAPH_ENDPOINT"
 say "API            $API"
-say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant), OPERATOR_TOKEN"
+say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant), OPERATOR_TOKEN, REID_TOKEN and REID2_TOKEN (re-identification)"
 say "coverage       a manifest of eight entries: three connectors, four demo services and one declared hole"
 say "connectors     idp, agent-registry and crm-vendor, reading the mock sources at $MOCK"
 say "tokens         in $LAB_ENV_OUT and $COLLECTOR_ENV (shown once at creation; not printed here)"

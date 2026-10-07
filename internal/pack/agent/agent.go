@@ -87,7 +87,9 @@ func (Pack) Reaches(ev pack.Event) []string {
 
 func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}, Credential{}, Effects{}} }
 
-func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}, Orphans{}, Calibration{}} }
+func (Pack) Questions() []pack.Question {
+	return []pack.Question{Incident{}, Orphans{}, Calibration{}, Denials{}, Drift{}, Attributable{}}
+}
 
 func (Pack) Resolvers() []pack.Resolver { return []pack.Resolver{Registry{}} }
 

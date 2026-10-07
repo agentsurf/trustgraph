@@ -76,6 +76,9 @@ func samples(t *testing.T) []Draft {
 			return RecordEffect(RecordEffectParams{Core: core, System: "salesforce", Record: "account/42", Operation: "updated", ChangeID: "chg-1", Actor: "crm-helper"})
 		},
 		func() (Draft, error) {
+			return SampleMetric(SampleMetricParams{Core: core, Name: "latency_ms", Value: 12.5})
+		},
+		func() (Draft, error) {
 			amount := 12.5
 			return SampleAction(SampleActionParams{Core: core, Operation: "transfer", Amount: &amount})
 		},

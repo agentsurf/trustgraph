@@ -27,7 +27,7 @@ var Config = Settings{DefaultHorizon: 5 * time.Minute, SilentAfter: time.Hour, V
 
 // OwnSources are the source ids the service writes its own events under.
 // They need no entry in a tenant's manifest.
-var OwnSources = map[string]bool{"audit-api": true, "audit-connectors": true, "audit-ingest": true}
+var OwnSources = map[string]bool{"audit-api": true, "audit-connectors": true, "audit-ingest": true, "audit-retention": true}
 
 // CheckedKey is the shared identifier a source.checked event carries: the
 // source that was checked.

@@ -417,7 +417,7 @@ func TestCommandErrors(t *testing.T) {
 		{"audit-verify", []string{"--tenant", "x", "--anchor", "ftp://x"}, 2, "anchor"},
 		{"audit-sample", nil, 2, "usage: audit-sample"},
 		{"audit-sample", []string{"send"}, 2, "needs --direct"},
-		{"audit-sample", []string{"emit", "--class", "made.up.thing"}, 2, "--class must be sample.action or sample.view"},
+		{"audit-sample", []string{"emit", "--class", "made.up.thing"}, 2, "--class must be sample.action, sample.view or sample.metric"},
 		{"audit-sample", []string{"emit", "--count", "0"}, 2, "at least 1"},
 		{"audit-sample", []string{"emit"}, 2, "Tenant must be the tenant id"},
 		{"audit-sample", []string{"lines"}, 2, "lines needs --tenant"},

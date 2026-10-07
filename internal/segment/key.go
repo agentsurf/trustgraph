@@ -90,3 +90,9 @@ func ParseKey(key string) (Parts, error) {
 // PackKey is the key of a signed evidence pack. Packs are kept beside the
 // tenant's segments and, like them, are written once.
 func PackKey(tenant, id string) string { return "t/" + tenant + "/pack/" + id + ".json" }
+
+// TombstoneKey is the key of the signed tombstone that stands in for a
+// segment removed under a retention rule.
+func TombstoneKey(tenant, segmentKey string) string {
+	return "t/" + tenant + "/tomb/" + strings.TrimPrefix(segmentKey, Prefix(tenant)) + ".json"
+}

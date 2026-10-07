@@ -146,6 +146,42 @@ correction_found() {
   printf '%s\n' "$out"
   return 1
 }
+retention_held() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  auditd retention set --tenant "$TENANT" --class execution --keep 1s >/dev/null || return 1
+  auditd hold place --tenant "$TENANT" --from 2020-01-01T00:00:00Z --to 2099-01-01T00:00:00Z --reason "selftest" > "$work/hold.env" || return 1
+  sleep 2
+  auditd retention run --tenant "$TENANT"
+}
+retention_released() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  auditd hold release --tenant "$TENANT" --id "$(sed -n 's/^hold_id=//p' "$work/hold.env")" >/dev/null || return 1
+  auditd retention run --tenant "$TENANT"
+}
+verify_now() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  audit-verify --tenant "$TENANT"
+}
+ocsf_export() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  curl --silent --max-time 10 -H "Authorization: Bearer $TOKEN" "$API/v1/export?format=ocsf" > "$work/day.ocsf.jsonl" || return 1
+  audit-verify --ocsf "$work/day.ocsf.jsonl"
+}
+project_now() {
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  # The index is written while this runs; ask until the two agree.
+  for _ in $(seq 1 20); do
+    if out="$(auditd project --tenant "$TENANT" 2>&1)"; then printf '%s\n' "$out"; return 0; fi
+    sleep 0.5
+  done
+  printf '%s\n' "$out"
+  return 1
+}
 orphan_found() {
   local out
   # shellcheck disable=SC1090
@@ -238,6 +274,12 @@ for run in 1 2; do
   expect "run $run: a silent change is joined by actor and time" 0 '"method":"actor-time"' effect_chain --vendor silent --competing 1
   expect "run $run: the vendor's late record" 0 "late-contradiction written" "$LAB_DIR/vendor.sh" late-contradiction
   expect "run $run: the contradiction raises a correction" 0 "correction  event" correction_found
+  # Retention, export and the columnar projection.
+  expect "run $run: retention under a hold removes nothing" 0 "kept under hold" retention_held
+  expect "run $run: released, the rule removes and leaves tombstones" 0 "a signed tombstone stands in its place" retention_released
+  expect "run $run: the verifier accounts for the tombstones" 0 "each with a signed tombstone in its place" verify_now
+  expect "run $run: an OCSF export validates" 0 "OCSF validation passed" ocsf_export
+  expect "run $run: the columnar projection agrees with the index" 0 "agree on all" project_now
   # Taking one program away and bringing it back, as the human tests do.
   expect "run $run: kill the collector" 0 "collector: killed" "$LAB_DIR/ctl.sh" collector kill
   expect "run $run: status shows it gone" 0 "collector    not running" "$LAB_DIR/ctl.sh" status

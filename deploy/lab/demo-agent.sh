@@ -9,6 +9,7 @@
 #   ./demo-agent.sh --agent-id <id>      another run by an agent already registered
 #   ./demo-agent.sh --repeat 50          many runs
 #   ./demo-agent.sh --integration <name> the tool calls go to this system (default salesforce)
+#   ./demo-agent.sh --tool <name>        the agent calls this tool (default crm.update)
 #   ./demo-agent.sh --vendor echo        the mock system of record logs the change and keeps the request id
 #   ./demo-agent.sh --vendor silent      it logs the change with only who and when
 #   ./demo-agent.sh --vendor silent --competing 5   five other runs by the same agent first

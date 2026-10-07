@@ -48,6 +48,7 @@ export function drafts(): Draft[] {
       principal: WHO, outcome: "succeeded", system: "salesforce", record: "account/42", operation: "updated",
       change_id: "chg-1", actor: "crm-helper",
     }),
+    audit.sampleMetric({ principal: WHO, outcome: "succeeded", name: "latency_ms", value: 12.5 }),
     audit.sampleAction({ principal: WHO, outcome: "succeeded", operation: "transfer", amount: 12.5 }),
     audit.sampleView({ principal: WHO, outcome: "succeeded", page: "/home" }),
     audit.agentIdentityRegistered({

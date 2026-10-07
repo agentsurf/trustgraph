@@ -128,6 +128,13 @@ func (ix *Indexer) IndexTenant(ctx context.Context, tenant string) (int, error) 
 
 func (ix *Indexer) indexSegment(ctx context.Context, tx *db.Tx, tenant string, checkpoint int64, e seal.SegmentEntry) error {
 	data, err := ix.Evidence.Get(ctx, e.Key)
+	if errors.Is(err, objstore.ErrNotFound) {
+		// Removed under a retention rule: its tombstone stands in its
+		// place, and there is nothing of it to index.
+		if _, terr := ix.Evidence.Get(ctx, segment.TombstoneKey(tenant, e.Key)); terr == nil {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}

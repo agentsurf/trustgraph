@@ -1,0 +1,12 @@
+class: sample.metric
+version: 1
+owner: lab
+description: A high-volume sample measurement, used by the lab to show sampling. Kept one in ten, by the published rule.
+retention_class: execution
+fail_closed: false
+sampling: {rate: 0.1, rule: one-in-ten-by-event-id, rule_version: 1}
+ocsf: null
+extension:
+  name:  {type: string, required: true}
+  value: {type: number, required: true}
+sensitive: []

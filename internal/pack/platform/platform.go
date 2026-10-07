@@ -6,10 +6,14 @@ package platform
 import (
 	"context"
 	"fmt"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/pack"
+	"github.com/agentsurf/trustgraph/internal/registry"
+	classes "github.com/agentsurf/trustgraph/registry"
 )
 
 // Pack is the platform pack.
@@ -34,7 +38,7 @@ func (Pack) Reaches(pack.Event) []string  { return nil }
 func (Pack) Linkers() []pack.Linker       { return nil }
 func (Pack) Resolvers() []pack.Resolver   { return []pack.Resolver{Override{}} }
 func (Pack) Connectors() []pack.Connector { return nil }
-func (Pack) Questions() []pack.Question   { return []pack.Question{Attestation{}} }
+func (Pack) Questions() []pack.Question   { return []pack.Question{Attestation{}, Volume{}} }
 
 // Override applies an operator's resolution override. The override is an
 // event in the evidence log; the alias it yields is rebuilt from that event
@@ -119,4 +123,85 @@ func (Attestation) Answer(ctx context.Context, c pack.Chains, params map[string]
 		"findings":    findings,
 	}
 	return out, nil
+}
+
+// Volume answers: how much of each class happened in a period? A class that
+// is sampled at the collector is counted from what was kept, so its figure
+// is an estimate and carries the rate it was sampled at. A figure never
+// appears without its rate.
+type Volume struct{}
+
+func (Volume) Name() string { return "volume" }
+
+func (Volume) Consequence() pack.Consequence {
+	return pack.Consequence{Kind: "report", Description: "Capacity and cost are planned from these figures; a sampled figure is read with its rate."}
+}
+
+// rates returns the published sampling rate of each class.
+var rates = sync.OnceValue(func() map[string]float64 {
+	out := map[string]float64{}
+	reg, _ := registry.LoadFS(classes.FS, "registry")
+	if reg == nil {
+		return out
+	}
+	for _, c := range reg.All() {
+		out[c.Name] = 1
+		if !c.Sampling.None && c.Sampling.Rate > 0 {
+			out[c.Name] = c.Sampling.Rate
+		}
+	}
+	return out
+})
+
+// Figure is a count with the rate it was sampled at. An exact count has rate 1.
+func Figure(class string, counted int64) map[string]any {
+	rate, ok := rates()[class]
+	if !ok {
+		rate = 1
+	}
+	f := map[string]any{"class": class, "counted": counted, "sampling_rate": rate, "exact": rate == 1}
+	if rate < 1 {
+		f["estimated"] = float64(counted) / rate
+	}
+	return f
+}
+
+func (Volume) Answer(ctx context.Context, c pack.Chains, params map[string]string, asOf time.Time) (map[string]any, error) {
+	for k := range params {
+		if k != "from" && k != "to" && k != "class" {
+			return nil, fmt.Errorf("unknown parameter %q", k)
+		}
+	}
+	from, to := time.Time{}, asOf.Add(time.Nanosecond)
+	for name, dst := range map[string]*time.Time{"from": &from, "to": &to} {
+		if v := params[name]; v != "" {
+			if !contract.IsTimestamp(v) {
+				return nil, fmt.Errorf("%s must be an RFC 3339 UTC time ending in Z", name)
+			}
+			*dst, _ = time.Parse(time.RFC3339Nano, v)
+		}
+	}
+	summary, err := c.Summary(ctx, from, to, asOf)
+	if err != nil {
+		return nil, err
+	}
+	byClass := map[string]int64{}
+	rows, _ := summary["by_source_and_class"].([]any)
+	for _, r := range rows {
+		m, _ := r.(map[string]any)
+		n, _ := m["count"].(int64)
+		byClass[m["class"].(string)] += n
+	}
+	names := make([]string, 0, len(byClass))
+	for n := range byClass {
+		if params["class"] == "" || params["class"] == n {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	figures := []any{}
+	for _, n := range names {
+		figures = append(figures, Figure(n, byClass[n]))
+	}
+	return map[string]any{"figures": figures}, nil
 }

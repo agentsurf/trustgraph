@@ -6,6 +6,8 @@ package auditvalidate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -91,6 +93,21 @@ type validator struct {
 	log *zap.Logger
 }
 
+// sampledOut applies the class's published sampling rule. The decision is a
+// function of the event id alone, so every collector makes the same one. A
+// control class has no rule and is never sampled, at any volume.
+func (v *validator) sampledOut(ev map[string]any) bool {
+	class, _ := ev[contract.FieldClass].(string)
+	version, _ := ev[contract.FieldClassVersion].(float64)
+	c, ok := v.reg.Lookup(class, int(version))
+	if !ok || c.Sampling.None || c.Sampling.Rate >= 1 || c.RetentionClass == "control" {
+		return false
+	}
+	id, _ := ev[contract.FieldID].(string)
+	sum := sha256.Sum256([]byte(id))
+	return float64(binary.BigEndian.Uint32(sum[:4]))/float64(1<<32) >= c.Sampling.Rate
+}
+
 func (v *validator) process(_ context.Context, ld plog.Logs) (plog.Logs, error) {
 	mapped, err := convert.Events(ld, v.cfg.JSONLines)
 	if err != nil {
@@ -109,6 +126,9 @@ func (v *validator) process(_ context.Context, ld plog.Logs) (plog.Logs, error) 
 			reason = strings.Join(parts, "; ")
 		}
 		if reason == "" {
+			if v.sampledOut(m.Event) {
+				continue
+			}
 			good = append(good, m.Event)
 			continue
 		}

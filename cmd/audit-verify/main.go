@@ -5,16 +5,19 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/agentsurf/trustgraph/internal/app"
 	"github.com/agentsurf/trustgraph/internal/evidencepack"
 	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/ocsf"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/segment"
 	"github.com/agentsurf/trustgraph/internal/verify"
@@ -33,6 +36,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	segmentsDir := fs.String("segments-dir", "", "check a local copy of the segments in place of the evidence log")
 	keyFile := fs.String("public-key", "", "file holding the tenant's public key in hex (default: the key published in the anchor)")
 	exportFile := fs.String("export", "", "check an export file made with proofs, in place of the evidence log")
+	ocsfFile := fs.String("ocsf", "", "check an OCSF export: one object per line, each with the attributes its OCSF class requires")
 	packFile := fs.String("pack", "", "check a signed evidence pack, in place of the evidence log")
 	dump := fs.Bool("dump", false, "after verifying, print every sealed event as a line of JSON instead of the summary")
 	fs.Usage = func() {
@@ -47,6 +51,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if *exportFile != "" {
 		return verifyExport(ctx, *exportFile, *keyFile, &cfg, stdout, stderr)
+	}
+	if *ocsfFile != "" {
+		return verifyOCSF(*ocsfFile, stdout, stderr)
 	}
 	if *packFile != "" {
 		return verifyPack(ctx, *packFile, *keyFile, &cfg, stdout, stderr)
@@ -110,6 +117,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "checkpoints  %d, each signature valid and chained to the one before\n", report.Checkpoints)
 	fmt.Fprintf(stdout, "segments     %d, each matches its checkpoint\n", report.Segments)
 	fmt.Fprintf(stdout, "events       %d sealed (%d marked as duplicates)\n", report.Events, report.Duplicates)
+	if report.Tombstoned > 0 {
+		fmt.Fprintf(stdout, "tombstones   %s removed under a retention rule, each with a signed tombstone in its place (%d events)\n",
+			count(report.Tombstoned, "segment", "segments"), report.TombstonedEvents)
+	}
 	fmt.Fprintf(stdout, "chain root   %s\n", report.ChainRoot)
 	if n := len(report.Unsealed); n > 0 {
 		fmt.Fprintf(stdout, "not sealed   %s accepted but not yet in a checkpoint\n", count(n, "segment", "segments"))
@@ -279,6 +290,50 @@ func verifyPack(ctx context.Context, path, keyFile string, cfg *app.Config, stdo
 	}
 	fmt.Fprintf(stdout, "signature    valid, key %s\n", c.KeyID)
 	fmt.Fprintln(stdout, "pack verification passed")
+	return 0
+}
+
+// verifyOCSF checks an OCSF export line by line.
+func verifyOCSF(path string, stdout, stderr io.Writer) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "audit-verify:", err)
+		return 2
+	}
+	perClass := map[string]int{}
+	bad, total := 0, 0
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		total++
+		var o map[string]any
+		if err := json.Unmarshal([]byte(line), &o); err != nil {
+			fmt.Fprintf(stderr, "FAIL  line %d is not a JSON object: %v\n", i+1, err)
+			bad++
+			continue
+		}
+		if problems := ocsf.Validate(o); len(problems) > 0 {
+			fmt.Fprintf(stderr, "FAIL  line %d: %s\n", i+1, strings.Join(problems, "; "))
+			bad++
+			continue
+		}
+		name, _ := o["class_name"].(string)
+		perClass[name]++
+	}
+	if bad > 0 {
+		fmt.Fprintf(stderr, "OCSF validation FAILED: %d of %d objects\n", bad, total)
+		return 1
+	}
+	names := make([]string, 0, len(perClass))
+	for n := range perClass {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		fmt.Fprintf(stdout, "%-24s %d\n", n, perClass[n])
+	}
+	fmt.Fprintf(stdout, "OCSF %s: %d objects, each has the attributes its class requires\nOCSF validation passed\n", ocsf.Version, total)
 	return 0
 }
 

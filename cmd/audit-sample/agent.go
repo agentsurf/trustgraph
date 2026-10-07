@@ -32,6 +32,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	repeat := fs.Int("repeat", 1, "how many runs to make")
 	agentID := fs.String("agent-id", "", "the agent's id (default: a new agent, registered by this run)")
 	owner := fs.String("owner", "alice@example.test", "the human who owns the agent and approves the work; empty registers an agent with no owner")
+	toolName := fs.String("tool", "crm.update", "the tool the agent calls")
 	integration := fs.String("integration", "salesforce", "the system the tool calls go to")
 	vendor := fs.String("vendor", "", "have the mock system of record log the change the tool call makes: echo (it keeps the request id) or silent (it keeps only who and when)")
 	competing := fs.Int("competing", 0, "with --vendor, make this many other runs by the same agent first, so the change could have come from any of them")
@@ -178,9 +179,9 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			if *deny {
 				decision, outcome = "denied", "denied"
 			}
-			tool := fmt.Sprintf("crm.update.%d", i+1)
+			tool := fmt.Sprintf("%s.%d", *toolName, i+1)
 			if *tools == 1 {
-				tool = "crm.update"
+				tool = *toolName
 			}
 			reason := "tool is on the allow-list for this agent"
 			if *deny {

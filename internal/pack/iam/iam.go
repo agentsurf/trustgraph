@@ -40,7 +40,7 @@ func (Pack) Reaches(pack.Event) []string  { return nil }
 func (Pack) Linkers() []pack.Linker       { return []pack.Linker{Revocation{}} }
 func (Pack) Resolvers() []pack.Resolver   { return []pack.Resolver{Directory{}} }
 func (Pack) Connectors() []pack.Connector { return []pack.Connector{IDPAudit{}} }
-func (Pack) Questions() []pack.Question   { return []pack.Question{AccessReview{}} }
+func (Pack) Questions() []pack.Question   { return []pack.Question{AccessReview{}, Standing{}} }
 
 // Revocation links a revocation to the grant it ends. The provider wrote the
 // grant's id on both, so the join is exact.
@@ -254,4 +254,43 @@ func (AccessReview) Answer(ctx context.Context, c pack.Chains, params map[string
 		return a["subject"].(string) < b["subject"].(string)
 	})
 	return map[string]any{"held": held, "held_count": len(held), "never_used_count": unused, "revoked_count": revoked}, nil
+}
+
+// Standing answers: how much access is held all the time, and how much is
+// granted for one piece of work?
+type Standing struct{}
+
+func (Standing) Name() string { return "standing-access" }
+
+func (Standing) Consequence() pack.Consequence {
+	return pack.Consequence{Kind: "report", Description: "Standing grants are reviewed each quarter and moved to just-in-time where the work allows."}
+}
+
+func (Standing) Answer(ctx context.Context, c pack.Chains, params map[string]string, asOf time.Time) (map[string]any, error) {
+	for k := range params {
+		return nil, fmt.Errorf("the standing-access question takes no parameter, not %q", k)
+	}
+	review, err := AccessReview{}.Answer(ctx, c, nil, asOf)
+	if err != nil {
+		return nil, err
+	}
+	standing, jit, standingUnused := 0, 0, 0
+	for _, r := range review["held"].([]any) {
+		row := r.(map[string]any)
+		if row["standing"] == true {
+			standing++
+			if row["never_used"] == true {
+				standingUnused++
+			}
+		} else {
+			jit++
+		}
+	}
+	out := map[string]any{"standing": standing, "just_in_time": jit, "standing_never_used": standingUnused,
+		// Grants are a control class: the counts are exact.
+		"sampling_rate": 1}
+	if standing+jit > 0 {
+		out["standing_share"] = float64(standing) / float64(standing+jit)
+	}
+	return out, nil
 }

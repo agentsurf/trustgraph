@@ -9,6 +9,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/ocsf"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/segment"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -76,15 +77,31 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	v := r.URL.Query()
 	for k := range v {
 		switch k {
-		case "principal", "resource", "class", "source", "from", "to", "proofs":
+		case "principal", "resource", "class", "source", "from", "to", "proofs", "format":
 		default:
 			refuse(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown parameter %q", k))
 			return
 		}
 	}
 	withProofs := v.Get("proofs") != "0"
+	format := v.Get("format")
+	switch format {
+	case "":
+		format = "jsonl"
+	case "jsonl":
+	case "ocsf":
+		// For a SIEM. The proofs stay with the JSON export.
+		withProofs = false
+		if s.Registry == nil {
+			refuse(w, http.StatusServiceUnavailable, "unavailable", "this service has no class registry to map from")
+			return
+		}
+	default:
+		refuse(w, http.StatusBadRequest, "bad_request", "format must be jsonl or ocsf")
+		return
+	}
 	// An export leaves the service, which is its own kind of record.
-	g, n, ok := s.authorizeExport(w, r, queryOf(r), withProofs)
+	g, n, ok := s.authorizeExport(w, r, queryOf(r), withProofs, format)
 	if !ok {
 		return
 	}
@@ -102,6 +119,10 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Log.Error("export failed", "error", err)
 		refuse(w, http.StatusServiceUnavailable, "unavailable", "the index cannot be read right now")
+		return
+	}
+	if format == "ocsf" {
+		s.exportOCSF(w, found)
 		return
 	}
 	// Build everything before the first byte is sent, so a failure is an
@@ -158,13 +179,50 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 
 // authorizeExport is authorize with an audit.export record beside the
 // audit.query one.
-func (s *Server) authorizeExport(w http.ResponseWriter, r *http.Request, q accessQuery, withProofs bool) (grant, narrowed, bool) {
+// exportOCSF writes one OCSF object per line, for the classes the registry
+// maps. A class with no OCSF mapping is left out; the JSON export has it.
+func (s *Server) exportOCSF(w http.ResponseWriter, found []row) {
+	var out [][]byte
+	for _, row := range found {
+		v, err := contract.ParseJSON([]byte(row.body))
+		ev, _ := v.(map[string]any)
+		if err != nil || ev == nil {
+			refuse(w, http.StatusInternalServerError, "internal", "an indexed event is damaged")
+			return
+		}
+		name, _ := ev[contract.FieldClass].(string)
+		version, _ := ev[contract.FieldClassVersion].(float64)
+		c, ok := s.Registry.Lookup(name, int(version))
+		if !ok || !ocsf.Mapped(c.OCSF) {
+			continue
+		}
+		o, err := ocsf.Map(ev, c.OCSF)
+		if err == nil {
+			var raw []byte
+			if raw, err = contract.Canonicalize(o); err == nil {
+				out = append(out, raw)
+			}
+		}
+		if err != nil {
+			s.Log.Error("OCSF mapping failed", "event", row.id, "error", err)
+			refuse(w, http.StatusInternalServerError, "internal", "an event could not be rendered as OCSF")
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="audit-export-ocsf.jsonl"`)
+	for _, raw := range out {
+		w.Write(append(raw, '\n'))
+	}
+}
+
+func (s *Server) authorizeExport(w http.ResponseWriter, r *http.Request, q accessQuery, withProofs bool, format string) (grant, narrowed, bool) {
 	g0, err := peekGrant(s, r)
 	var extra []audit.Draft
 	if err == nil {
 		d, derr := audit.AuditExport(audit.AuditExportParams{
 			Core:  audit.Core{Principal: principalOf(g0), Outcome: "allowed", Resource: "events", Authority: g0.ID},
-			Scope: g0.Scope.Map(), Format: "jsonl", WithProofs: withProofs,
+			Scope: g0.Scope.Map(), Format: format, WithProofs: withProofs,
 		})
 		if derr == nil {
 			extra = append(extra, d)

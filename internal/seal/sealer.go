@@ -38,7 +38,9 @@ type Sealer struct {
 	// Grace is how long a sequence hole may stay unexplained before it is a
 	// loss finding. SilentAfter is how long after its last heartbeat a
 	// running emitter is taken to be dead.
-	Grace       time.Duration
+	Grace time.Duration
+	// Sampled names the classes thinned at the collector by a published rule.
+	Sampled     map[string]bool
 	SilentAfter time.Duration
 	Now         func() time.Time
 
@@ -250,7 +252,7 @@ func (s *Sealer) SealTenant(ctx context.Context, tenant string) (*Checkpoint, er
 // account brings the tenant's completeness state up to date and logs what it
 // raised.
 func (s *Sealer) account(ctx context.Context, tx *db.Tx, tenant string) error {
-	res, err := completeness.Evaluate(ctx, tx, tenant, completeness.Options{Grace: s.Grace, SilentAfter: s.SilentAfter, Now: s.now()})
+	res, err := completeness.Evaluate(ctx, tx, tenant, completeness.Options{Grace: s.Grace, SilentAfter: s.SilentAfter, Now: s.now(), Sampled: s.Sampled})
 	if err != nil {
 		return fmt.Errorf("completeness: %w", err)
 	}

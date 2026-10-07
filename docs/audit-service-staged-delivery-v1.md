@@ -409,6 +409,8 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 - The cost controls cannot erode the guarantees: policy lives on the class and deletion is itself evidence.
 - The executive number exists and is honest: attributable coverage shown with the count of declared gaps.
 
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-9.md`. The lab's data is minutes old, so the hold covers everything and the retention rule keeps the execution class for ten seconds. The columnar check is `auditd project`; ClickHouse is not part of the lab.)*
+
 **Human test**
 
 1. Place a hold on last week's lab data. Run the retention job with the lab's short retention. *Expect:* nothing under hold is deleted; the refusal is recorded.

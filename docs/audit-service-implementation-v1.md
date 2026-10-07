@@ -387,6 +387,17 @@ where e.asserted_at <= :t
 6. Re-identification grant with two-person approval for the most sensitive fields.
 7. Chain and coverage pages.
 
+*(Amended at stage 9, for what was built.)*
+
+- *A tombstone is a signed document as well as an event.* The retention job stores a tombstone signed with the tenant's key beside the segments, records `audit.tombstone`, and only then removes the segment. The verifier accepts a missing segment only with a valid tombstone naming the same content. Rules exist for the execution, payload and derived classes; the control class cannot be given one.
+- *`source.checked` is execution class, so retention removes it.* Coverage for a time older than the execution rule keeps then no longer shows when a source was last heard from. The execution rule should be at least as long as the period coverage and packs are asked about.
+- *Sampling is a function of the event id.* The collector keeps an event of a sampled class when a hash of its id falls under the class's rate, so every collector decides alike. Sampled-out events are not reported as loss. The rate is read from the registry when a figure is made; events are not stamped with it. One lab class, `sample.metric`, is sampled.
+- *ClickHouse was not run.* The projection writes Parquet files, and `auditd project` checks them against the index on six fixed queries. The ClickHouse table definition is in `deploy/clickhouse/`; loading it is untested, because the build machine has no ClickHouse.
+- *The OCSF validator is bundled and partial.* `audit-verify --ocsf` checks the attributes OCSF 1.3 requires of the base event and of the three mapped classes. It is not the full OCSF schema.
+- *Two-person fields are set per tenant,* with `auditd two-person`, not in the registry. The second person approves a pending request with their own re-identification grant; the approval is for the person who asked.
+- *The pages take the grant as a `token` parameter* as well as a bearer header, because a browser cannot send one. The token is removed from the request before the read is recorded.
+- *The denial and drift thresholds are fixed:* ten denials in the window and three times the window before; a tool first used in the window by an agent that had acted before it.
+
 **Done when:** a delete under hold is refused, a delete without hold leaves a tombstone that `audit-verify` accepts, and every figure from sampled data shows its rate.
 
 ## 7. Tests that must exist

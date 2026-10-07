@@ -236,8 +236,8 @@ func emit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if *class != "sample.action" && *class != "sample.view" {
-		fmt.Fprintln(stderr, "audit-sample: --class must be sample.action or sample.view")
+	if *class != "sample.action" && *class != "sample.view" && *class != "sample.metric" {
+		fmt.Fprintln(stderr, "audit-sample: --class must be sample.action, sample.view or sample.metric")
 		return 2
 	}
 	if *count < 1 {
@@ -261,6 +261,11 @@ func emit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			em.SampleView(ctx, audit.SampleViewParams{Core: audit.Core{Principal: who, Outcome: "succeeded"}, Page: fmt.Sprintf("/accounts/%d", i)})
 			continue
 		}
+		if *class == "sample.metric" {
+			// A sampled class: the collector keeps one in ten, by the class's published rule.
+			em.SampleMetric(ctx, audit.SampleMetricParams{Core: audit.Core{Principal: who, Outcome: "succeeded"}, Name: "latency_ms", Value: float64(i % 100)})
+			continue
+		}
 		p := audit.SampleActionParams{
 			Core:      audit.Core{Principal: who, Outcome: "attempted", Resource: fmt.Sprintf("account-%d", i), Authority: "grant-sample"},
 			Operation: "transfer",
@@ -280,7 +285,7 @@ func emit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	closeErr := em.Close(closeCtx)
-	if *class == "sample.view" {
+	if *class == "sample.view" || *class == "sample.metric" {
 		fmt.Fprintf(stdout, "handed off %d fail-open events, dropped %d\n", int64(*count)-em.Dropped(), em.Dropped())
 		return 0
 	}

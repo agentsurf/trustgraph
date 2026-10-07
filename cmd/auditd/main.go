@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/api"
 	"github.com/agentsurf/trustgraph/internal/app"
 	"github.com/agentsurf/trustgraph/internal/chain"
+	"github.com/agentsurf/trustgraph/internal/columnar"
 	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/connect"
 	"github.com/agentsurf/trustgraph/internal/contract"
@@ -35,11 +37,13 @@ import (
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
 	"github.com/agentsurf/trustgraph/internal/pack/iam"
 	"github.com/agentsurf/trustgraph/internal/pack/platform"
 	"github.com/agentsurf/trustgraph/internal/redact"
+	"github.com/agentsurf/trustgraph/internal/retention"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/view"
 )
@@ -61,7 +65,8 @@ Reports
 Read access
   grant create     --tenant <id or name> --grantee <who> --ttl <duration>
                    [--source a,b] [--class a,b] [--from <time>] [--to <time>]
-                   [--staff --reason <why>] [--operator --reason <why>]
+                   [--staff --reason <why>] [--operator --reason <why>] [--reidentify --reason <why>]
+  two-person       --tenant <id or name> --class <class> --field <field>   decrypting this field takes a second person
   grant list       --tenant <id or name>
   grant revoke     --id <grant id>
 
@@ -78,11 +83,20 @@ Coverage
   coverage remove   --tenant <id or name> --source <id> [--note <why>]
   coverage versions --tenant <id or name>
 
+Retention
+  retention set     --tenant <id or name> --class execution|payload|derived --keep <duration>
+  retention show    --tenant <id or name>
+  retention run     --tenant <id or name>      remove what the rules no longer keep, leaving signed tombstones
+  hold place        --tenant <id or name> --from <time> --to <time> --reason <why>
+  hold release      --tenant <id or name> --id <hold id>
+  hold list         --tenant <id or name>
+
 Join quality
   calibration       --tenant <id or name>   how often each inferred join was right, where an exact join settled it
 
 Views
   rebuild          --tenant <id or name>    empty the index and refill it from the evidence log
+  project          --tenant <id or name>    write the columnar projection (Parquet) and check it against the index
 
 Control plane
   tenant create    --name <name>
@@ -96,9 +110,7 @@ Run "auditd <command> -h" for a command's flags.
 
 func main() {
 	// The packs compiled into this binary.
-	pack.Register(agent.Pack{})
-	pack.Register(iam.Pack{})
-	pack.Register(platform.Pack{})
+	pack.MustRegister(agent.Pack{}, iam.Pack{}, platform.Pack{})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
@@ -117,6 +129,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = connectorList(ctx, args[2:], stdout, stderr)
 	case cmd == "connector" && len(args) > 1 && args[1] == "kinds":
 		err = connectorKinds(stdout)
+	case cmd == "retention" && len(args) > 1:
+		err = retentionCommand(ctx, args[1], args[2:], stdout, stderr)
+	case cmd == "hold" && len(args) > 1:
+		err = holdCommand(ctx, args[1], args[2:], stdout, stderr)
+	case cmd == "two-person":
+		err = twoPerson(ctx, args[1:], stdout, stderr)
+	case cmd == "project":
+		err = project(ctx, args[1:], stdout, stderr)
 	case cmd == "calibration":
 		err = calibrationReport(ctx, args[1:], stdout, stderr)
 	case cmd == "coverage" && len(args) > 1 && args[1] == "show":
@@ -302,7 +322,14 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		s := &seal.Sealer{
 			Evidence: evidence, Anchor: anchor, DB: database, Signer: signer, Log: log,
 			Settle: *settle, Lookback: *lookback, FullScanEvery: 300,
-			Grace: *grace, SilentAfter: *silentAfter,
+			Grace: *grace, SilentAfter: *silentAfter, Sampled: map[string]bool{},
+		}
+		if reg, err := cfg.OpenRegistry(); err == nil {
+			for _, c := range reg.All() {
+				if !c.Sampling.None && c.Sampling.Rate < 1 {
+					s.Sampled[c.Name] = true
+				}
+			}
 		}
 		log.Info("sealer is running", "settle", settle.String(), "interval", interval.String(), "anchor", anchor.Describe())
 		wg.Add(1)
@@ -351,7 +378,10 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		}
 		// Every read is written to the evidence log before it is served.
 		recorder := &ingest.Local{Registry: reg, Store: evidence, SourceID: "audit-api", Instance: "api-" + contract.NewUUIDv7(time.Now())}
-		srv := &api.Server{DB: database, Evidence: evidence, Recorder: recorder, Log: log}
+		srv := &api.Server{DB: database, Evidence: evidence, Recorder: recorder, Log: log, Registry: reg}
+		srv.ReidentifyKey = func(tenant string) (*[redact.KeySize]byte, *[redact.KeySize]byte, error) {
+			return redact.LoadKeyFile(cfg.KeysDir, tenant)
+		}
 		// Evidence packs are signed with the tenant's key. An API that
 		// cannot reach the keys still serves every other read.
 		if signer, err := cfg.OpenSigner(); err == nil {
@@ -588,6 +618,7 @@ func grantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	to := fs.String("to", "", "limit to events received before this time")
 	staff := fs.Bool("staff", false, "the grantee is the service's own staff; every use is shown to the tenant")
 	operator := fs.Bool("operator", false, "the grantee may also override how identifiers resolve")
+	reidentify := fs.Bool("reidentify", false, "the grantee may also decrypt sensitive fields, one at a time, each recorded")
 	reason := fs.String("reason", "", "why the access is needed; required for staff and operator")
 	by := fs.String("granted-by", envOr("USER", "operator"), "who is giving the grant")
 	if err := parse(fs, args, &cfg); err != nil {
@@ -607,8 +638,10 @@ func grantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	kind := access.KindRead
 	switch {
-	case *staff && *operator:
-		return &usageError{"a grant is --staff or --operator, not both"}
+	case (*staff && *operator) || (*staff && *reidentify) || (*operator && *reidentify):
+		return &usageError{"a grant is one of --staff, --operator or --reidentify, not both"}
+	case *reidentify:
+		kind = access.KindReidentify
 	case *staff:
 		kind = access.KindStaff
 	case *operator:
@@ -1272,5 +1305,248 @@ func calibrationReport(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 	w.Flush()
 	fmt.Fprintln(stdout, "A link is scored only when an exact join later settled it. A method whose accuracy is below the confidence it states needs retuning.")
+	return nil
+}
+
+// ownRecorder writes the service's own events for a command that changes
+// what is kept.
+func ownRecorder(cfg *app.Config, evidence objstore.Store) (*ingest.Local, error) {
+	reg, err := cfg.OpenRegistry()
+	if err != nil {
+		return nil, err
+	}
+	return &ingest.Local{Registry: reg, Store: evidence, SourceID: "audit-retention", Instance: "retention-" + contract.NewUUIDv7(time.Now())}, nil
+}
+
+func retentionCommand(ctx context.Context, what string, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("retention "+what, stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	class := fs.String("class", "", "retention class: execution, payload or derived")
+	keep := fs.Duration("keep", 0, "how long to keep it, such as 720h")
+	by := fs.String("by", envOr("USER", "operator"), "who is doing this")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || (what != "set" && what != "show" && what != "run") {
+		return &usageError{"usage: auditd retention set|show|run --tenant <id or name>"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	switch what {
+	case "set":
+		if *class == "" || *keep == 0 {
+			return &usageError{"retention set needs --class and --keep"}
+		}
+		r, err := retention.SetRule(ctx, database, t.ID, *class, *keep, *by, time.Now())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "class=%s\nkeep=%s\nrule_version=%d\n", r.Class, r.Keep, r.Version)
+	case "show":
+		rules, err := retention.Rules(ctx, database, t.ID)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "control    kept whole; never sampled, never removed")
+		for _, r := range rules {
+			fmt.Fprintf(stdout, "%-10s kept for %s  (rule version %d, set by %s at %s)\n", r.Class, r.Keep, r.Version, r.SetBy, r.SetAt)
+		}
+	case "run":
+		evidence, err := cfg.OpenEvidence(ctx)
+		if err != nil {
+			return err
+		}
+		signer, err := cfg.OpenSigner()
+		if err != nil {
+			return err
+		}
+		rec, err := ownRecorder(&cfg, evidence)
+		if err != nil {
+			return err
+		}
+		job := &retention.Job{DB: database, Evidence: evidence, Signer: signer, Recorder: rec, Now: time.Now}
+		res, err := job.Run(ctx, t.ID, *by)
+		if res != nil {
+			for _, k := range res.Held {
+				fmt.Fprintf(stdout, "held      %s  (a legal hold covers it; the refusal is recorded)\n", k)
+			}
+			for _, k := range res.Deleted {
+				fmt.Fprintf(stdout, "removed   %s  (a signed tombstone stands in its place)\n", k)
+			}
+			fmt.Fprintf(stdout, "retention: removed %d segments holding %d events; %d kept under hold\n", len(res.Deleted), res.Events, len(res.Held))
+		}
+		return err
+	}
+	return nil
+}
+
+func holdCommand(ctx context.Context, what string, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("hold "+what, stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	from := fs.String("from", "", "the hold covers evidence sealed from this time")
+	to := fs.String("to", "", "to this time")
+	reason := fs.String("reason", "", "why the hold is placed")
+	id := fs.String("id", "", "the hold to release")
+	by := fs.String("by", envOr("USER", "operator"), "who is doing this")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || (what != "place" && what != "release" && what != "list") {
+		return &usageError{"usage: auditd hold place|release|list --tenant <id or name>"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	if what == "list" {
+		holds, err := retention.Holds(ctx, database, t.ID, false)
+		for _, h := range holds {
+			state := "active"
+			if h.ReleasedAt != "" {
+				state = "released " + h.ReleasedAt + " by " + h.ReleasedBy
+			}
+			fmt.Fprintf(stdout, "%s  %s to %s  %q  placed by %s  [%s]\n", h.ID, h.From, h.To, h.Reason, h.PlacedBy, state)
+		}
+		return err
+	}
+	evidence, err := cfg.OpenEvidence(ctx)
+	if err != nil {
+		return err
+	}
+	rec, err := ownRecorder(&cfg, evidence)
+	if err != nil {
+		return err
+	}
+	if what == "release" {
+		if *id == "" {
+			return &usageError{"hold release needs --id"}
+		}
+		if err := retention.ReleaseHold(ctx, database, rec, t.ID, *id, *by, time.Now()); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "released=%s\n", *id)
+		return nil
+	}
+	if !contract.IsTimestamp(*from) || !contract.IsTimestamp(*to) {
+		return &usageError{"hold place needs --from and --to as RFC 3339 UTC times ending in Z, and --reason"}
+	}
+	f, _ := time.Parse(time.RFC3339Nano, *from)
+	u, _ := time.Parse(time.RFC3339Nano, *to)
+	h, err := retention.PlaceHold(ctx, database, rec, t.ID, f, u, *reason, *by, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "hold_id=%s\n", h.ID)
+	return nil
+}
+
+// twoPerson marks a sensitive field as one that takes two people to decrypt.
+func twoPerson(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("two-person", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	class := fs.String("class", "", "the class")
+	field := fs.String("field", "", "the sensitive field")
+	by := fs.String("by", envOr("USER", "operator"), "who is setting this")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || *class == "" || *field == "" {
+		return &usageError{"two-person needs --tenant, --class and --field"}
+	}
+	reg, err := cfg.OpenRegistry()
+	if err != nil {
+		return err
+	}
+	sensitive := false
+	for _, c := range reg.All() {
+		for _, f := range c.Sensitive {
+			sensitive = sensitive || (c.Name == *class && f == *field)
+		}
+	}
+	if !sensitive {
+		return fmt.Errorf("%s has no sensitive field %q: only a field the registry marks sensitive is encrypted", *class, *field)
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	err = database.ControlTx(ctx, func(tx *db.Tx) error {
+		_, err := tx.Exec(ctx, `insert into two_person_fields (tenant_id, class, field, set_by, set_at) values (?, ?, ?, ?, ?) on conflict (tenant_id, class, field) do nothing`,
+			t.ID, *class, *field, *by, contract.FormatSortable(time.Now()))
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "class=%s\nfield=%s\ntwo_person=true\n", *class, *field)
+	return nil
+}
+
+// project writes a tenant's columnar projection and checks it against the
+// index on the fixed query set.
+func project(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("project", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	out := fs.String("out", "", "directory for the Parquet files (default: columnar/ in the data directory)")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"project needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	dir := *out
+	if dir == "" {
+		dir = filepath.Join(cfg.DataDir, "columnar")
+	}
+	var n int
+	var diffs []string
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		if n, err = columnar.Project(ctx, tx, t.ID, dir); err != nil {
+			return err
+		}
+		diffs, err = columnar.Agree(ctx, tx, t.ID, dir)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "file=%s\nevents=%d\n", columnar.File(dir, t.ID), n)
+	for _, d := range diffs {
+		fmt.Fprintln(stdout, "DIFFERS  "+d)
+	}
+	if len(diffs) > 0 {
+		return fmt.Errorf("the columnar store and the index disagree on %d of %d queries", len(diffs), len(columnar.Queries))
+	}
+	fmt.Fprintf(stdout, "the columnar store and the index agree on all %d fixed queries\n", len(columnar.Queries))
 	return nil
 }

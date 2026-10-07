@@ -104,7 +104,9 @@ type Options struct {
 	// SilentAfter is how long after its last heartbeat a running emitter is
 	// taken to be dead.
 	SilentAfter time.Duration
-	Now         time.Time
+	// Sampled names the classes whose published rule keeps only a share.
+	Sampled map[string]bool
+	Now     time.Time
 	// ReadOnly computes the report without raising, resolving or recording
 	// anything. A report asked for by a person must not change the state.
 	ReadOnly bool
@@ -301,7 +303,9 @@ func Evaluate(ctx context.Context, tx *db.Tx, tenant string, o Options) (*Result
 							}
 						}
 					}
-					if h.FindingID == "" && !o.ReadOnly {
+					// A sampled class is thinned at the collector by its published
+					// rule, so its holes are expected and are not a loss.
+					if h.FindingID == "" && !o.ReadOnly && !o.Sampled[class] {
 						noticed, _ := time.Parse(time.RFC3339Nano, h.NoticedAt)
 						if o.Now.Sub(noticed) >= o.Grace {
 							f := Finding{

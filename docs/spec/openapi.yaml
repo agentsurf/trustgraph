@@ -171,6 +171,13 @@ paths:
         - name: proofs
           in: query
           schema: {type: string, enum: ["0", "1"], default: "1"}
+        - name: format
+          in: query
+          description: >
+            "ocsf" gives one OCSF object per line, for the classes the
+            registry maps to an OCSF class, without proofs. Check it with
+            "audit-verify --ocsf".
+          schema: {type: string, enum: [jsonl, ocsf], default: jsonl}
       responses:
         "200":
           description: The export.
@@ -262,6 +269,12 @@ paths:
         reason (no_owner, owner_unknown, owner_departed); it takes no
         parameter. "access-review": the permissions held, when each was last
         used, and which were never used; it takes an optional "subject".
+        "denials": agents whose policy denials spiked, with an optional
+        "window". "drift": agents that used a tool they had never used, with
+        an optional "window". "standing-access": standing against
+        just-in-time grants. "attributable-coverage": the share of effects
+        that trace to a named human, with the count of declared gaps beside
+        it. "volume": counts by class, each with the rate it was sampled at.
         "calibration": for each inferred join method, how many links it
         made, how many an exact join later settled, and how many of those
         were right; it takes no parameter.
@@ -303,6 +316,72 @@ paths:
         "403": {$ref: "#/components/responses/Refused"}
         "404": {$ref: "#/components/responses/Refused"}
         "503": {$ref: "#/components/responses/Refused"}
+  /v1/reidentify:
+    post:
+      summary: Decrypt one sensitive field of one event
+      description: >
+        Needs a re-identification grant; a read grant, however wide, is
+        refused. The act is written to the log as audit.reidentify before the
+        value is returned. For a field the tenant has marked as two-person,
+        the first request answers 202 with a pending request id; a second
+        person approves it with their own re-identification grant, and the
+        first person then asks again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event, field, reason]
+              additionalProperties: false
+              properties:
+                event: {type: string}
+                field: {type: string}
+                reason: {type: string}
+      responses:
+        "200": {description: "The value, who decrypted it and, where two were needed, who approved."}
+        "202": {description: "Pending a second person."}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "404": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/reidentify/{id}/approve:
+    post:
+      summary: Approve a pending re-identification, as the second person
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200": {description: Approved.}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "404": {$ref: "#/components/responses/Refused"}
+        "409": {$ref: "#/components/responses/Refused"}
+  /ui/chain:
+    get:
+      summary: A chain, as a page for a person
+      description: >
+        The same answer as /v1/chains, rendered. Observed, attested, derived
+        and absent each have their own label, border and colour. Takes the
+        grant as a bearer header or as a "token" parameter, which is removed
+        before the read is recorded.
+      parameters:
+        - {name: event, in: query, required: true, schema: {type: string}}
+        - {name: as_of, in: query, schema: {type: string, format: date-time}}
+        - {name: token, in: query, schema: {type: string}}
+      responses:
+        "200": {description: HTML.}
+  /ui/coverage:
+    get:
+      summary: Coverage, as a page for a person
+      parameters:
+        - {name: as_of, in: query, schema: {type: string, format: date-time}}
+        - {name: token, in: query, schema: {type: string}}
+      responses:
+        "200": {description: HTML.}
   /v1/coverage:
     get:
       summary: What the log can see, as of a time

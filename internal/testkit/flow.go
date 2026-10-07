@@ -168,9 +168,7 @@ func (e *Env) Index(t testing.TB) {
 
 func init() {
 	// Tests run with the same packs the service is built with.
-	pack.Register(agent.Pack{})
-	pack.Register(iam.Pack{})
-	pack.Register(platform.Pack{})
+	pack.MustRegister(agent.Pack{}, iam.Pack{}, platform.Pack{})
 }
 
 // Indexer returns an indexer over the environment.

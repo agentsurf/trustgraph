@@ -137,3 +137,18 @@ func (d *Dir) Children(_ context.Context, prefix string) ([]string, error) {
 	sort.Strings(names)
 	return names, nil
 }
+
+// Delete removes an object. Only the retention job calls it, after it has
+// stored a signed tombstone naming what is removed.
+func (d *Dir) Delete(_ context.Context, key string) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	path := d.path(key)
+	os.Chmod(path, 0o600)
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: %w", key, ErrNotFound)
+	}
+	return err
+}

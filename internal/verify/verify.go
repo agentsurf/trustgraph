@@ -48,6 +48,10 @@ type Report struct {
 	Events      int64
 	Duplicates  int64
 	ChainRoot   string
+	// Tombstoned counts segments removed under a retention rule, each with
+	// a signed tombstone in its place, and the events they held.
+	Tombstoned       int
+	TombstonedEvents int64
 	// Unsealed lists segments that are accepted but not yet in a checkpoint.
 	// That is normal for a short time and is not a problem.
 	Unsealed []string
@@ -158,7 +162,7 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 			r.Segments++
 			r.Events += e.Lines
 			r.Duplicates += int64(len(e.Duplicates))
-			if err := checkSegment(ctx, o, e, seq, r); err != nil {
+			if err := checkSegment(ctx, o, e, seq, r, pub); err != nil {
 				return nil, err
 			}
 		}
@@ -183,8 +187,25 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 
 // checkSegment recomputes one segment's tree root and compares it with the
 // checkpoint that sealed it.
-func checkSegment(ctx context.Context, o Options, e seal.SegmentEntry, seq int64, r *Report) error {
+func checkSegment(ctx context.Context, o Options, e seal.SegmentEntry, seq int64, r *Report, pub ed25519.PublicKey) error {
 	lines, err := readSegment(ctx, o, e.Key)
+	if errors.Is(err, objstore.ErrNotFound) && o.Evidence != nil {
+		// Removed under a retention rule? Then a signed tombstone stands in
+		// its place and names exactly this segment. That is not a hole.
+		t, terr := seal.CheckTombstone(ctx, o.Evidence, o.Tenant, e.Key, pub)
+		switch {
+		case terr != nil:
+			r.problem("segment %s is missing and its tombstone does not hold: %v", e.Key, terr)
+			return nil
+		case t != nil && (t.TreeRoot != e.TreeRoot.String() || t.Lines != e.Lines):
+			r.problem("segment %s is missing and its tombstone names different content than checkpoint %d sealed", e.Key, seq)
+			return nil
+		case t != nil:
+			r.Tombstoned++
+			r.TombstonedEvents += e.Lines
+			return nil
+		}
+	}
 	if errors.Is(err, objstore.ErrNotFound) {
 		r.problem("segment %s is missing; checkpoint %d sealed it", e.Key, seq)
 		return nil

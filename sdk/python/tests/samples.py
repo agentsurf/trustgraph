@@ -51,6 +51,7 @@ def drafts() -> list[Draft]:
             principal=WHO, outcome="succeeded", system="salesforce", record="account/42", operation="updated",
             change_id="chg-1", actor="crm-helper",
         ),
+        classes.sample_metric(principal=WHO, outcome="succeeded", name="latency_ms", value=12.5),
         classes.sample_action(principal=WHO, outcome="succeeded", operation="transfer", amount=12.5),
         classes.sample_view(principal=WHO, outcome="succeeded", page="/home"),
         classes.agent_identity_registered(

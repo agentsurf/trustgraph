@@ -36,11 +36,11 @@ const event = `{
 
 func TestRegistryDirectory(t *testing.T) {
 	code, out, errOut := lint(root + "/registry")
-	if code != 0 || !strings.Contains(out, "27 classes checked, ok") {
+	if code != 0 || !strings.Contains(out, "28 classes checked, ok") {
 		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
 	}
 	// With no path, the --registry directory is linted.
-	if code, out, _ := lint("--registry", root+"/registry"); code != 0 || !strings.Contains(out, "27 classes") {
+	if code, out, _ := lint("--registry", root+"/registry"); code != 0 || !strings.Contains(out, "28 classes") {
 		t.Fatalf("code %d: %s", code, out)
 	}
 }
@@ -184,7 +184,7 @@ func TestOtherLanguages(t *testing.T) {
 		}
 		p := write(t, lang+".json", string(raw))
 		code, out, errOut := lint("--registry", root+"/registry", p)
-		if code != 0 || !strings.Contains(out, "27 events checked, ok") {
+		if code != 0 || !strings.Contains(out, "28 events checked, ok") {
 			t.Errorf("%s constructors built events the contract refuses:\n%s%s", lang, out, errOut)
 		}
 	}

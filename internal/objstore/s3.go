@@ -120,3 +120,12 @@ func (s *S3) Children(ctx context.Context, prefix string) ([]string, error) {
 	sort.Strings(names)
 	return names, nil
 }
+
+// Delete removes an object. A bucket's object lock refuses it until the
+// object's own retention period has passed.
+func (s *S3) Delete(ctx context.Context, key string) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	return s.client.RemoveObject(ctx, s.bucket, s.prefix+key, minio.RemoveObjectOptions{})
+}

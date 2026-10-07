@@ -14,6 +14,8 @@ import (
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
+	"github.com/agentsurf/trustgraph/internal/pack/iam"
+	"github.com/agentsurf/trustgraph/internal/pack/platform"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/testkit"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -402,6 +404,153 @@ func TestClaimsAreAppendOnly(t *testing.T) {
 		})
 		if err == nil {
 			t.Fatal("after a rebuild, edges could be deleted")
+		}
+	})
+}
+
+// Every question ships with a consequence, and one without is refused.
+type noConsequence struct{ agent.Pack }
+
+func (noConsequence) Name() string { return "broken" }
+func (noConsequence) Questions() []pack.Question {
+	return []pack.Question{bare{}}
+}
+
+type bare struct{ agent.Incident }
+
+func (bare) Name() string                  { return "nobody-reads-this" }
+func (bare) Consequence() pack.Consequence { return pack.Consequence{} }
+
+func TestQuestionsNeedAConsequence(t *testing.T) {
+	if err := pack.Register(noConsequence{}); err == nil || !strings.Contains(err.Error(), "has no consequence") {
+		t.Fatalf("a question with no consequence was registered: %v", err)
+	}
+	if _, found := pack.FindQuestion("nobody-reads-this"); found {
+		t.Fatal("the refused question can be asked")
+	}
+	names := map[string]bool{}
+	for _, p := range pack.All() {
+		for _, q := range p.Questions() {
+			c := q.Consequence()
+			if c.Description == "" || names[q.Name()] {
+				t.Errorf("question %q: no consequence, or a duplicate name", q.Name())
+			}
+			names[q.Name()] = true
+		}
+	}
+	for _, want := range []string{"incident", "orphans", "access-review", "attestation", "calibration", "denials", "drift", "standing-access", "attributable-coverage", "volume"} {
+		if !names[want] {
+			t.Errorf("question %q is not registered", want)
+		}
+	}
+}
+
+// Denials, drift and attributable coverage, each as of a time.
+func TestDenialsDriftAndAttribution(t *testing.T) {
+	testkit.EachDB(t, func(t *testing.T, d *db.DB) {
+		h := newHarness(t, d)
+		ask := func(q pack.Question, params map[string]string) map[string]any {
+			t.Helper()
+			var out map[string]any
+			if err := h.env.DB.TenantTx(ctx, h.env.Tenant.ID, func(tx *db.Tx) (err error) {
+				out, err = q.Answer(ctx, view.NewGraph(tx, h.env.Tenant.ID), params, time.Now().Add(time.Minute))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		// Twelve denied runs by one agent, one by another.
+		for i := 0; i < 12; i++ {
+			r := testkit.NewAgentRun(t, h.env.Tenant.ID, "noisy", fmt.Sprintf("d-%d", i), 1, true)
+			h.env.Send(t, h.gw, r.All())
+		}
+		h.env.Send(t, h.gw, testkit.NewAgentRun(t, h.env.Tenant.ID, "calm", "d-calm", 1, true).All())
+		h.send()
+		den := ask(agent.Denials{}, nil)
+		if den["alerts"] != 1 {
+			t.Fatalf("denials: %v", den)
+		}
+		for _, a := range den["agents"].([]any) {
+			row := a.(map[string]any)
+			if (row["agent_id"] == "noisy") != (row["alert"] == true) || row["sampling_rate"] != 1 {
+				t.Fatalf("denials row: %v", row)
+			}
+		}
+
+		// Drift: an established agent uses a tool it never used; a new agent's first tool is not drift.
+		old := testkit.NewAgentRun(t, h.env.Tenant.ID, "steady", "o-1", 1, false)
+		for _, ev := range old.All() {
+			ev[contract.FieldEventTime] = contract.FormatTime(time.Now().Add(-48 * time.Hour))
+		}
+		h.send(old.All()...)
+		same := testkit.NewAgentRun(t, h.env.Tenant.ID, "steady", "o-2", 1, false)
+		odd := testkit.NewAgentRun(t, h.env.Tenant.ID, "steady", "o-3", 1, false)
+		odd.Calls[0][contract.FieldExtension].(map[string]any)["tool"] = "crm.export"
+		fresh := testkit.NewAgentRun(t, h.env.Tenant.ID, "newcomer", "o-4", 1, false)
+		fresh.Calls[0][contract.FieldExtension].(map[string]any)["tool"] = "crm.export"
+		h.send(append(append(same.All()[1:], odd.All()[1:]...), fresh.All()...)...)
+		drift := ask(agent.Drift{}, nil)
+		list := drift["drift"].([]any)
+		if len(list) != 1 || list[0].(map[string]any)["agent_id"] != "steady" || list[0].(map[string]any)["tool"] != "crm.export" {
+			t.Fatalf("drift: %v", drift)
+		}
+		if _, err := (agent.Drift{}).Answer(ctx, nil, map[string]string{"window": "soon"}, time.Now()); err == nil {
+			t.Fatal("a bad window was accepted")
+		}
+
+		// Attributable coverage: one effect traces to a human, one to nobody.
+		call := h.run("crm-helper")
+		h.send(h.effect("chg-a", "crm-helper", "request_id", ext(call, "call_id")), h.effect("chg-b", "unknown-integration-user"))
+		att := ask(agent.Attributable{}, nil)
+		if att["effects"] != 2 || att["attributable"] != 1 || att["share"] != 0.5 || len(att["unattributed"].([]any)) != 1 {
+			t.Fatalf("attributable coverage: %v", att)
+		}
+		// A sampled class is counted from what was kept, and says so.
+		metric, err := audit.SampleMetric(audit.SampleMetricParams{Core: audit.Core{Principal: []audit.Principal{{Kind: "service", ID: "svc"}}, Outcome: "succeeded"}, Name: "latency_ms", Value: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.seq++
+		h.send(testkit.Stamp(t, metric, h.env.Tenant.ID, "metrics-1", h.seq))
+		vol := ask(platform.Volume{}, nil)
+		seen := map[string]map[string]any{}
+		for _, f := range vol["figures"].([]any) {
+			seen[f.(map[string]any)["class"].(string)] = f.(map[string]any)
+		}
+		if m := seen["sample.metric"]; m["sampling_rate"] != 0.1 || m["exact"] != false || m["estimated"] != float64(10) || m["counted"] != int64(1) {
+			t.Fatalf("a sampled figure: %v", m)
+		}
+		if g := seen["record.effect"]; g["sampling_rate"] != float64(1) || g["exact"] != true || g["estimated"] != nil {
+			t.Fatalf("an exact figure: %v", g)
+		}
+		// Every figure, in every answer, shows the rate it was sampled at.
+		var check func(where string, v any, covered bool)
+		check = func(where string, v any, covered bool) {
+			switch x := v.(type) {
+			case map[string]any:
+				_, has := x["sampling_rate"]
+				covered = covered || has
+				for _, figure := range []string{"counted", "estimated", "share", "denied", "standing", "attributable", "effects"} {
+					if _, is := x[figure]; is && !covered {
+						t.Errorf("%s: the figure %q is shown without a sampling rate", where, figure)
+					}
+				}
+				for k, child := range x {
+					check(where+"."+k, child, covered)
+				}
+			case []any:
+				for _, child := range x {
+					check(where, child, covered)
+				}
+			}
+		}
+		for name, answer := range map[string]map[string]any{"volume": vol, "denials": den, "drift": drift, "attributable-coverage": att, "standing-access": ask(iam.Standing{}, nil)} {
+			check(name, answer, false)
+		}
+		// The share never stands alone: the gaps are beside it, and the rate.
+		if _, ok := att["declared_gaps"]; !ok || att["sampling_rate"] != 1 {
+			t.Fatalf("the share is shown without its gaps or its rate: %v", att)
 		}
 	})
 }

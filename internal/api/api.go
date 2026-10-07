@@ -20,6 +20,8 @@ import (
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/evidencepack"
 	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/redact"
+	"github.com/agentsurf/trustgraph/internal/registry"
 	"github.com/agentsurf/trustgraph/internal/view"
 	"github.com/agentsurf/trustgraph/sdk/go/audit"
 )
@@ -38,8 +40,14 @@ type Server struct {
 	// Signer signs evidence packs with the tenant's key. Without one, a
 	// question whose answer is a pack is refused.
 	Signer evidencepack.Signer
-	Log    *slog.Logger
-	Now    func() time.Time
+	// Registry is the class registry: which classes map to OCSF, and which
+	// of their fields are sensitive.
+	Registry *registry.Registry
+	// ReidentifyKey returns a tenant's re-identification key pair. Without
+	// it, no sensitive field can be decrypted here.
+	ReidentifyKey func(tenant string) (pub, priv *[redact.KeySize]byte, err error)
+	Log           *slog.Logger
+	Now           func() time.Time
 }
 
 func (s *Server) now() time.Time {
@@ -61,6 +69,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/packs/{id}", s.getPack)
 	mux.HandleFunc("GET /v1/resolution", s.resolution)
 	mux.HandleFunc("POST /v1/resolution/overrides", s.override)
+	mux.HandleFunc("GET /ui/chain", s.chainPage)
+	mux.HandleFunc("GET /ui/coverage", s.coveragePage)
+	mux.HandleFunc("POST /v1/reidentify", s.reidentify)
+	mux.HandleFunc("POST /v1/reidentify/{id}/approve", s.approveReidentify)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintln(w, "ok")
@@ -116,6 +128,9 @@ type readOptions struct {
 	// operator is set for a change an operator makes. Only an operator
 	// grant may make it.
 	operator bool
+	// reidentify is set for decrypting a sensitive field. Only a
+	// re-identification grant may do it; a read grant, however wide, may not.
+	reidentify bool
 }
 
 func (s *Server) authorizeWith(w http.ResponseWriter, r *http.Request, q access.Query, o readOptions, extra ...audit.Draft) (access.Grant, access.Narrowed, bool) {
@@ -175,6 +190,10 @@ func (s *Server) authorizeWith(w http.ResponseWriter, r *http.Request, q access.
 			reason = "not_yet_valid"
 		}
 		deny(reason, err)
+		return g, access.Narrowed{}, false
+	}
+	if o.reidentify && g.Kind != access.KindReidentify {
+		deny("not_reidentify_grant", errors.New("decrypting a sensitive field needs its own re-identification grant; a read grant does not cover it"))
 		return g, access.Narrowed{}, false
 	}
 	if o.operator && g.Kind != access.KindOperator {

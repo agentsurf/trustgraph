@@ -32,6 +32,12 @@ type Store interface {
 	Describe() string
 }
 
+// Deleter is a store that can remove an object. Deleting evidence is itself
+// evidence: only the retention job does it, and it leaves a signed tombstone.
+type Deleter interface {
+	Delete(ctx context.Context, key string) error
+}
+
 // Open returns the store a URL names:
 //
 //	file:///abs/dir  or  file://./rel/dir
