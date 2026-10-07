@@ -318,7 +318,7 @@ func Evaluate(ctx context.Context, tx *db.Tx, tenant string, o Options) (*Result
 									f.Corrects = old.FindingID
 								}
 							}
-							if h.FindingID, err = raise(ctx, tx, tenant, &f); err != nil {
+							if h.FindingID, err = Raise(ctx, tx, tenant, &f); err != nil {
 								return nil, err
 							}
 							res.Raised = append(res.Raised, f)
@@ -392,7 +392,7 @@ func Evaluate(ctx context.Context, tx *db.Tx, tenant string, o Options) (*Result
 			return nil, err
 		}
 		if old.FindingID != "" {
-			if err := resolve(ctx, tx, tenant, old.FindingID, now, "the missing events arrived, or a record now accounts for them"); err != nil {
+			if err := Resolve(ctx, tx, tenant, old.FindingID, now, "the missing events arrived, or a record now accounts for them"); err != nil {
 				return nil, err
 			}
 		}
@@ -426,7 +426,8 @@ func readHoles(ctx context.Context, tx *db.Tx, tenant string) ([]storedHole, err
 	return out, rows.Err()
 }
 
-func raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, error) {
+// Raise stores a finding and returns its id.
+func Raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, error) {
 	f.ID = contract.NewUUIDv7(time.Now())
 	body, err := json.Marshal(f.Body)
 	if err != nil {
@@ -435,7 +436,7 @@ func raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, e
 	var corrects any
 	if f.Corrects != "" {
 		corrects = f.Corrects
-		if err := resolve(ctx, tx, tenant, f.Corrects, f.AsOf, "replaced by finding "+f.ID); err != nil {
+		if err := Resolve(ctx, tx, tenant, f.Corrects, f.AsOf, "replaced by finding "+f.ID); err != nil {
 			return "", err
 		}
 	}
@@ -444,7 +445,8 @@ func raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, e
 	return f.ID, err
 }
 
-func resolve(ctx context.Context, tx *db.Tx, tenant, id, at, why string) error {
+// Resolve closes an open finding, saying why.
+func Resolve(ctx context.Context, tx *db.Tx, tenant, id, at, why string) error {
 	_, err := tx.Exec(ctx, `update findings set resolved_at = ?, resolution = ? where tenant_id = ? and id = ? and resolved_at is null`, at, why, tenant, id)
 	return err
 }
@@ -470,14 +472,14 @@ func reconcileSilence(ctx context.Context, tx *db.Tx, tenant string, r EmitterRe
 			Kind: KindSilent, Subject: r.Instance, AsOf: now,
 			Body: map[string]any{"emitter_instance": r.Instance, "source_id": r.SourceID, "last_heartbeat": r.LastHeartbeat},
 		}
-		_, err = raise(ctx, tx, tenant, f)
+		_, err = Raise(ctx, tx, tenant, f)
 		return f, err
 	case !silent && open != "":
 		why := "the emitter is reporting again"
 		if r.State == StateQuiet {
 			why = "the emitter sent a final heartbeat"
 		}
-		err = resolve(ctx, tx, tenant, open, now, why)
+		err = Resolve(ctx, tx, tenant, open, now, why)
 	}
 	return nil, err
 }

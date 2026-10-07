@@ -17,12 +17,12 @@ mkdir -p "$out" "$LOG_DIR"
   echo "ingest:      $TRUSTGRAPH_ENDPOINT"
   echo "collector:   $TRUSTGRAPH_COLLECTOR"
   echo "timings:     settle $LAB_SETTLE, seal every $LAB_SEAL_INTERVAL"
-  for program in ingest collector; do
+  for program in ingest collector mock; do
     if pid="$(running_pid "$program")"; then echo "$program: running, pid $pid"; else echo "$program: not running"; fi
   done
   if healthy; then echo "health:      ok"; else echo "health:      no answer"; fi
 } > "$out/state.txt"
-for program in ingest collector; do
+for program in ingest collector mock; do
   [ -f "$(log_file "$program")" ] && cp "$(log_file "$program")" "$out/$program.log"
 done
 # File names and sizes only: evidence content and keys stay where they are.
@@ -35,6 +35,7 @@ if [ -f "$LAB_ENV_OUT" ]; then
   "$LAB_BIN/audit-verify" > "$out/verify.txt" 2>&1 || true
   "$LAB_BIN/auditd" completeness --tenant "$TENANT" > "$out/completeness.txt" 2>&1 || true
   "$LAB_BIN/auditd" findings --tenant "$TENANT" --all > "$out/findings.txt" 2>&1 || true
+  "$LAB_BIN/auditd" connector list --tenant "$TENANT" > "$out/connectors.txt" 2>&1 || true
 fi
 
 bundle="$LOG_DIR/lab-logs-$stamp.tar.gz"

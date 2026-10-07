@@ -62,9 +62,13 @@ func Signature(ev pack.Event) string {
 	return ev.Extension("agent_id") + "|" + ev.Extension("tool") + "|" + ev.Extension("integration")
 }
 
-func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}} }
+func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}, Credential{}} }
 
-func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}} }
+func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}, Orphans{}} }
+
+func (Pack) Resolvers() []pack.Resolver { return []pack.Resolver{Registry{}} }
+
+func (Pack) Connectors() []pack.Connector { return []pack.Connector{RegistryFeed{}} }
 
 // rule joins two classes on an identifier both carry.
 type rule struct {

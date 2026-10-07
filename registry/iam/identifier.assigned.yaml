@@ -1,0 +1,15 @@
+class: iam.identifier.assigned
+version: 1
+owner: identity-platform
+description: An identifier such as an email address was assigned to a subject. Whoever held it before no longer does.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: account_change
+extension:
+  subject:      {type: string, required: true, description: "The provider's own, unchanging id for the person or service"}
+  subject_kind: {type: enum, values: [human, agent, service], required: true}
+  system:       {type: string, required: true, description: "The identity space the identifier belongs to, such as email or slack"}
+  identifier:   {type: string, required: true}
+  display_name: {type: string}
+sensitive: []

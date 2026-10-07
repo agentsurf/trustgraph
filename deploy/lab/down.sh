@@ -4,6 +4,7 @@
 . "$(dirname "$0")/lib.sh"
 
 stop_program collector TERM
+stop_program mock TERM
 stop_program ingest TERM
 
 # Evidence files are read-only by design; make them removable first.
@@ -12,7 +13,7 @@ if [ -d "$DATA_DIR" ]; then
   rm -rf "$DATA_DIR"
 fi
 rm -rf "$RUN_DIR"
-rm -f "$LAB_ENV_OUT" "$LAB_DIR/run.env" "$(log_file ingest)" "$(log_file collector)"
+rm -f "$LAB_ENV_OUT" "$LAB_DIR/run.env" "$(log_file ingest)" "$(log_file collector)" "$(log_file mock)"
 
 left=""
 [ -e "$DATA_DIR" ] && left="$left $DATA_DIR"
@@ -20,6 +21,7 @@ left=""
 if addr_in_use "$LAB_LISTEN"; then left="$left $LAB_LISTEN"; fi
 if addr_in_use "$LAB_COLLECTOR"; then left="$left $LAB_COLLECTOR"; fi
 if addr_in_use "$LAB_API"; then left="$left $LAB_API"; fi
+if addr_in_use "$LAB_MOCK"; then left="$left $LAB_MOCK"; fi
 if [ -n "$left" ]; then
   fail "still present:$left"
   exit 1

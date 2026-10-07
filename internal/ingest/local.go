@@ -81,3 +81,37 @@ func (l *Local) Record(ctx context.Context, tenant string, drafts ...audit.Draft
 	}
 	return writeSegments(ctx, l.Store, tenant, byRetention, l.now)
 }
+
+// RecordAttested stores events a connector pulled from a third party's
+// audit log. The events arrive complete, with ids and sequence numbers the
+// connector derived from the source, so that pulling the same records again
+// yields the same events. They are stamped attested: exactly as good as the
+// third party's log, and no better.
+func (l *Local) RecordAttested(ctx context.Context, tenant string, events []map[string]any) error {
+	receipt := contract.FormatTime(l.now())
+	byRetention := map[string][][]byte{}
+	for i, ev := range events {
+		raw, err := contract.Canonicalize(ev)
+		if err != nil {
+			return err
+		}
+		parsed, err := contract.ParseJSON(raw)
+		if err != nil {
+			return err
+		}
+		ev = parsed.(map[string]any)
+		if t, _ := ev[contract.FieldTenant].(string); t != tenant {
+			return fmt.Errorf("connector event %d names tenant %q", i, t)
+		}
+		if probs := contract.ValidateEmitted(ev, l.Registry); len(probs) > 0 {
+			return fmt.Errorf("connector event %d does not fit the contract: %v", i, probs)
+		}
+		cls, _ := l.Registry.Lookup(ev[contract.FieldClass].(string), int(ev[contract.FieldClassVersion].(float64)))
+		line, err := stampLineAs(ev, cls, receipt, "attested")
+		if err != nil {
+			return err
+		}
+		byRetention[cls.RetentionClass] = append(byRetention[cls.RetentionClass], line)
+	}
+	return writeSegments(ctx, l.Store, tenant, byRetention, l.now)
+}

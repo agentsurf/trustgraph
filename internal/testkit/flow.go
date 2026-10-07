@@ -17,6 +17,8 @@ import (
 	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
+	"github.com/agentsurf/trustgraph/internal/pack/iam"
+	"github.com/agentsurf/trustgraph/internal/pack/platform"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/verify"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -167,6 +169,8 @@ func (e *Env) Index(t testing.TB) {
 func init() {
 	// Tests run with the same packs the service is built with.
 	pack.Register(agent.Pack{})
+	pack.Register(iam.Pack{})
+	pack.Register(platform.Pack{})
 }
 
 // Indexer returns an indexer over the environment.

@@ -214,16 +214,30 @@ func TestSeparateRolesOnPostgres(t *testing.T) {
 	u, _ := url.Parse(base)
 	u.Path = "/" + name
 
-	l := newLab(t, "TRUSTGRAPH_DB="+u.String())
+	l := newLab(t, "TRUSTGRAPH_DB="+u.String(), "TRUSTGRAPH_PULL_INTERVAL=200ms")
 	l.seed()
-	for _, role := range []string{"ingest", "sealer", "worker", "api"} {
+	mock := l.newMock()
+	l.ok("auditd", "connector", "add", "--tenant", "acme", "--name", "idp", "--kind", "idp-audit", "--url", "http://"+mock.addr+"/idp/audit")
+	for _, role := range []string{"ingest", "sealer", "worker", "api", "connector"} {
 		l.start(role)
 	}
 	contains(t, l.ok("audit-sample", "send", "--direct", "--count", "8"), "accepted 8")
 	token := l.grantToken("--tenant", "acme", "--grantee", "auditor@acme.example", "--ttl", "1h")
 	l.waitIndexed(token, "/v1/events?class=sample.action", 4)
 	l.waitIndexed(token, "/v1/events?class=audit.query&limit=1", 1)
+	// The connector role, on its own, pulls a third party's log.
+	mock.record("idp", "identifier.assigned", "subject=u-1", "system=email", "identifier=one@acme.example")
+	mock.record("idp", "grant", "grant_id=g-1", "subject=u-1", "permission=crm:read", "standing=true")
+	contains(t, l.waitIndexed(token, "/v1/events?class=iam.grant", 1), `"source_class":"attested"`)
+	l.waitFor("the alias", func() bool {
+		_, body := l.get(token, "/v1/resolution?identifier=one@acme.example")
+		return entityOf(body) != ""
+	})
 	contains(t, l.ok("auditd", "rebuild", "--tenant", "acme"), "index rebuilt")
 	l.waitIndexed(token, "/v1/events?class=sample.view", 4)
+	l.waitFor("the alias after the rebuild", func() bool {
+		_, body := l.get(token, "/v1/resolution?identifier=one@acme.example")
+		return entityOf(body) != ""
+	})
 	contains(t, l.waitSealed(), "verification passed")
 }

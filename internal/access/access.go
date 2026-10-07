@@ -23,6 +23,9 @@ import (
 const (
 	KindRead  = "read"  // a customer's own reader: a service team, an auditor
 	KindStaff = "staff" // the service's own staff; every use is shown to the tenant
+	// KindOperator is a customer's own operator. It reads like a read grant
+	// and may also decide, by hand, how an identifier resolves.
+	KindOperator = "operator"
 )
 
 // MaxTTL is the longest a grant may last.
@@ -105,8 +108,10 @@ func Create(ctx context.Context, d *db.DB, n New, now time.Time) (Grant, string,
 	switch {
 	case !granteeRe.MatchString(n.Grantee):
 		return Grant{}, "", errors.New("a grant needs a grantee: who will read")
-	case n.Kind != KindRead && n.Kind != KindStaff:
-		return Grant{}, "", errors.New("grant kind must be read or staff")
+	case n.Kind != KindRead && n.Kind != KindStaff && n.Kind != KindOperator:
+		return Grant{}, "", errors.New("grant kind must be read, staff or operator")
+	case n.Kind == KindOperator && n.Reason == "":
+		return Grant{}, "", errors.New("an operator grant needs a reason")
 	case n.TTL <= 0:
 		return Grant{}, "", errors.New("a grant needs a time limit; there is no standing access")
 	case n.TTL > MaxTTL:

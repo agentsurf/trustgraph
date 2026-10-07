@@ -20,10 +20,10 @@ if [ -f "$COLLECTOR_CONFIG" ]; then ok "the collector's configuration is present
 
 if command -v curl >/dev/null 2>&1; then ok "curl is installed"; else bad "curl is not installed"; fi
 
-if running_pid ingest >/dev/null || running_pid collector >/dev/null; then
+if running_pid ingest >/dev/null || running_pid collector >/dev/null || running_pid mock >/dev/null; then
   bad "the lab is already running. Run down.sh first."
 else
-  for pair in "ingest:$LAB_LISTEN:LAB_LISTEN" "the collector:$LAB_COLLECTOR:LAB_COLLECTOR" "the read API:$LAB_API:LAB_API"; do
+  for pair in "ingest:$LAB_LISTEN:LAB_LISTEN" "the collector:$LAB_COLLECTOR:LAB_COLLECTOR" "the read API:$LAB_API:LAB_API" "the mock sources:$LAB_MOCK:LAB_MOCK"; do
     name="${pair%%:*}"; rest="${pair#*:}"; addr="${rest%:*}"; setting="${rest##*:}"
     if addr_in_use "$addr"; then
       bad "$addr, for $name, is already in use; change $setting in .env"

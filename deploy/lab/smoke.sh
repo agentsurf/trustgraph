@@ -101,6 +101,26 @@ agent_chain() {
 }
 step "a demo agent run assembles into one chain" "chain complete: 6 links" agent_chain
 
+# A pull connector: a record written to the mock identity provider's audit
+# log arrives as an attested event, with the provider named as the source.
+pulled() {
+  local id out
+  id="g-smoke-$(date +%s)-$$"
+  "$LAB_BIN/audit-sample" record --dir "$MOCK_DIR" --feed idp --type grant grant_id="$id" subject=smoke-subject permission=smoke:read standing=false >/dev/null || return 1
+  for _ in $(seq 1 100); do
+    out="$(lookup "class=iam.grant&source=idp&limit=1000" | tr '{' '\n' | grep -F "\"grant_id\":\"$id\"" || true)"
+    if [ -n "$out" ]; then
+      lookup "class=iam.grant&source=idp&limit=1000" | grep -o '"source_class":"[a-z]*"' | sort -u | tr '\n' ' '
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "the grant $id was not pulled"
+  return 1
+}
+step "the mock sources are running" "mock    running" "$LAB_DIR/ctl.sh" status
+step "a grant in the identity provider's log is pulled, and marked attested" '"source_class":"attested" ' pulled
+
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."
   exit 1

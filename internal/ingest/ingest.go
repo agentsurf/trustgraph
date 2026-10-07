@@ -304,7 +304,13 @@ func writeSegments(ctx context.Context, store objstore.Store, tenant string, byR
 
 // stampLine adds what ingest stamps and returns the event as a segment line.
 func stampLine(ev map[string]any, cls *registry.Class, receipt string) ([]byte, error) {
-	ev[contract.FieldSourceClass] = "observed"
+	return stampLineAs(ev, cls, receipt, "observed")
+}
+
+// stampLineAs is stampLine for a given source class: observed for what an
+// instrumented service saw, attested for what a third party's log says.
+func stampLineAs(ev map[string]any, cls *registry.Class, receipt, sourceClass string) ([]byte, error) {
+	ev[contract.FieldSourceClass] = sourceClass
 	ev[contract.FieldRetentionClass] = cls.RetentionClass
 	ev[contract.FieldFailClosed] = cls.FailClosed
 	ev[contract.FieldReceiptTime] = receipt

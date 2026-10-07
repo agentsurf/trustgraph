@@ -209,12 +209,14 @@ func insertEvent(ctx context.Context, tx *db.Tx, tenant string, ev map[string]an
 	return nil
 }
 
-// Rebuild empties a tenant's index and edges and fills them again from the
-// evidence log.
+// Rebuild empties a tenant's index, aliases and edges and fills them again
+// from the evidence log.
 func (ix *Indexer) Rebuild(ctx context.Context, tenant string) (int, error) {
 	err := ix.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
 		for _, q := range []string{
 			`delete from edges where tenant_id = ?`,
+			`delete from aliases where tenant_id = ?`,
+			`delete from entities where tenant_id = ?`,
 			`delete from event_keys where tenant_id = ?`,
 			`delete from event_principals where tenant_id = ?`,
 			`delete from events_idx where tenant_id = ?`,
@@ -233,7 +235,7 @@ func (ix *Indexer) Rebuild(ctx context.Context, tenant string) (int, error) {
 	if err != nil {
 		return n, err
 	}
-	// Edges are derived from the index, so they are rebuilt with it.
+	// Aliases and edges are derived from the index, so they are rebuilt with it.
 	_, err = (&Linker{DB: ix.DB, Log: ix.Log}).LinkTenant(ctx, tenant)
 	return n, err
 }

@@ -32,6 +32,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	repeat := fs.Int("repeat", 1, "how many runs to make")
 	agentID := fs.String("agent-id", "", "the agent's id (default: a new agent, registered by this run)")
 	owner := fs.String("owner", "alice@example.test", "the human who owns the agent and approves the work; empty registers an agent with no owner")
+	credential := fs.String("credential", "", "the credential the agent acts with, as the identity provider issued it; recorded on the run")
 	collector := fs.String("collector", envOr("TRUSTGRAPH_COLLECTOR", "http://127.0.0.1:4318"), "the local collector [TRUSTGRAPH_COLLECTOR]")
 	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
 	if err := fs.Parse(args); err != nil {
@@ -144,6 +145,9 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 		if *owner != "" {
 			start.ApprovalID = &approval
+		}
+		if *credential != "" {
+			start.CredentialID = credential
 		}
 		runtime.AgentRunStart(runCtx, start)
 

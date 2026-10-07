@@ -9,22 +9,33 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/pack"
 )
 
 // EdgeView names the edges in the cursors table.
 const EdgeView = "edges"
 
-// Linker runs every pack's linkers over newly indexed events and stores the
-// edges they assert. Edges are derived: they can be dropped and rebuilt, and
-// a better linker can be re-run over the same evidence.
+// Linker runs every pack's resolvers and linkers over newly indexed events
+// and stores the aliases and edges they assert. Both are derived: they can
+// be dropped and rebuilt, and a better linker can be re-run over the same
+// evidence.
 type Linker struct {
 	DB  *db.DB
 	Log *slog.Logger
+	Now func() time.Time
+}
+
+func (l *Linker) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
 }
 
 // Pass links every tenant's new events.
@@ -35,11 +46,27 @@ func (l *Linker) Pass(ctx context.Context) error {
 	}
 	var first error
 	for _, t := range tenants {
-		if _, err := l.LinkTenant(ctx, t.ID); err != nil && first == nil {
+		_, err := l.LinkTenant(ctx, t.ID)
+		if err == nil {
+			err = l.Watch(ctx, t.ID)
+		}
+		if err != nil && first == nil {
 			first = fmt.Errorf("tenant %s: %w", t.ID, err)
 		}
 	}
 	return first
+}
+
+// Watch raises the findings nobody has to ask for: today, agents that
+// nobody answers for.
+func (l *Linker) Watch(ctx context.Context, tenant string) error {
+	return l.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
+		raised, err := identity.Evaluate(ctx, tx, tenant, contract.FormatSortable(l.now()))
+		for _, f := range raised {
+			l.Log.Warn("finding raised", "tenant", tenant, "kind", f.Kind, "subject", f.Subject, "reason", f.Body["reason"])
+		}
+		return err
+	})
 }
 
 // reader is the read-only view of the index a linker gets.
@@ -72,6 +99,14 @@ func scanEvents(rows *sql.Rows) ([]pack.Event, error) {
 func (r reader) ByKey(ctx context.Context, name, value string) ([]pack.Event, error) {
 	rows, err := r.tx.Query(ctx, `select `+eventColumns+` from event_keys k join events_idx e on e.tenant_id = k.tenant_id and e.id = k.event_id
 		where k.tenant_id = ? and k.name = ? and k.value = ? order by e.ingest_seq`, r.tenant, name, value)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
+func (r reader) ByClass(ctx context.Context, class string) ([]pack.Event, error) {
+	rows, err := r.tx.Query(ctx, `select `+eventColumns+` from events_idx e where e.tenant_id = ? and e.class = ? order by e.ingest_seq`, r.tenant, class)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +147,22 @@ func (l *Linker) LinkTenant(ctx context.Context, tenant string) (int, error) {
 			}
 			r := reader{tx: tx, tenant: tenant}
 			for _, ev := range events {
+				// Who is who comes first: an alias is asserted when the
+				// event that states it was received.
+				for _, p := range pack.All() {
+					for _, res := range p.Resolvers() {
+						aliases, err := res.Resolve(ctx, ev, r)
+						if err != nil {
+							return fmt.Errorf("%s/%s on event %s: %w", p.Name(), res.Name(), ev.ID, err)
+						}
+						for _, a := range aliases {
+							source := p.Name() + "/" + res.Name() + "@" + res.Version() + " " + ev.ID
+							if err := identity.Store(ctx, tx, tenant, a, source, ev.Receipt); err != nil {
+								return fmt.Errorf("%s/%s on event %s: %w", p.Name(), res.Name(), ev.ID, err)
+							}
+						}
+					}
+				}
 				for _, p := range pack.All() {
 					for _, linker := range p.Linkers() {
 						edges, err := linker.Link(ctx, ev, r)

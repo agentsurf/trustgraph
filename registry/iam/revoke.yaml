@@ -1,0 +1,13 @@
+class: iam.revoke
+version: 1
+owner: identity-platform
+description: A permission was revoked, as the identity provider's audit log records it.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: user_access
+extension:
+  grant_id: {type: string, required: true}
+  subject:  {type: string, required: true}
+  reason:   {type: string}
+sensitive: []

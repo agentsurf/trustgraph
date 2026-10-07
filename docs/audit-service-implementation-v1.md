@@ -324,6 +324,16 @@ where e.asserted_at <= :t
 4. Linker `credential`: run to grant by token or session id.
 5. Questions: orphans and access review.
 
+*(Amended at stage 6, for what was built.)*
+
+- *The connector interface is `Pull(config, position)`, not `Run(ctx, cursor, emit)`.* A connector returns the records after a position and the position to resume from. The runner turns records into events, stores them, and only then saves the position. An event's id and sequence number are derived from the record's own id in the source, so a crash between storing and saving re-reads the same records as the same events, and sealing sets the second copy aside. A record a connector cannot map stops the pull at that record; it is never skipped in silence.
+- *Two more identity classes.* `iam.identifier.assigned` and `iam.subject.deactivated` join `iam.grant` and `iam.revoke`. Without them nothing records that an address changed hands or that a person left, which is what the milestone and the orphan findings rest on.
+- *The first identity provider connector is generic.* It reads a paged JSON audit log over HTTP. Which real provider comes first is still an open decision; the lab runs it against a mock.
+- *An agent's owner is resolved as of the registration.* The registry names the owner in its own words. That name is kept as written and resolved as of the moment the registry recorded it, so an address that later passes to somebody else does not hand them the agent. Whether that owner is still active is asked of the moment in question.
+- *With no directory, an owner is unverified, not unknown.* If no identity provider's records are known for a tenant, a named owner cannot be checked. The orphans question says so and raises no finding for it. An agent with no owner named is an orphan either way.
+- *An override takes effect when its event is indexed.* The endpoint writes `resolution.override` to the evidence log and nothing else. The alias appears when that event has been sealed and indexed, like any other, so a rebuild from the evidence gives the same aliases. The endpoint needs an operator grant, a third kind of read grant.
+- *Aliases are append-only.* Ending a binding adds a row that supersedes the open one. The as-of filter for aliases is the same as for edges.
+
 **Done when:** reassigning an email alias to a new person leaves last year's chain naming the original owner.
 
 ### M7. Coverage and time

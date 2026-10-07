@@ -9,6 +9,7 @@ free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",
 port="$(free_port)"
 collector_port="$(free_port)"
 api_port="$(free_port)"
+mock_port="$(free_port)"
 
 export LAB_ENV_FILE="$work/lab-settings.env"
 export LAB_RUN_DIR="$work/run" LAB_LOG_DIR="$work/logs" LAB_ENV_OUT="$work/lab.env"
@@ -16,6 +17,8 @@ sed -e "s|^LAB_DATA_DIR=.*|LAB_DATA_DIR=$work/data|" \
     -e "s|^LAB_LISTEN=.*|LAB_LISTEN=127.0.0.1:$port|" \
     -e "s|^LAB_COLLECTOR=.*|LAB_COLLECTOR=127.0.0.1:$collector_port|" \
     -e "s|^LAB_API=.*|LAB_API=127.0.0.1:$api_port|" \
+    -e "s|^LAB_MOCK=.*|LAB_MOCK=127.0.0.1:$mock_port|" \
+    -e "s|^LAB_PULL_INTERVAL=.*|LAB_PULL_INTERVAL=200ms|" \
     -e "s|^LAB_CREDENTIAL_REFRESH=.*|LAB_CREDENTIAL_REFRESH=200ms|" \
     -e "s|^LAB_GRACE=.*|LAB_GRACE=2s|" \
     -e "s|^LAB_SILENT_AFTER=.*|LAB_SILENT_AFTER=2s|" \
@@ -48,12 +51,46 @@ check() {
   if "$@"; then printf 'ok    %s\n' "$name"; else printf 'FAIL  %s\n' "$name"; failures=$((failures + 1)); fi
 }
 
+# A demo run with the credential the mock provider issued; its chain should
+# reach the grant by a credential edge.
+grant_chain() {
+  local out run
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  out="$("$LAB_DIR/demo-agent.sh" --agent-id crm-helper --owner pat@lab.example --credential cred-crm-helper)" || { printf '%s\n' "$out"; return 1; }
+  run="$(printf '%s\n' "$out" | sed -n 's/^run_event=//p')"
+  for _ in $(seq 1 100); do
+    out="$(curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/chains?event=$run")"
+    if printf '%s' "$out" | grep -q '"class":"iam.grant"'; then
+      printf '%s' "$out" | grep -o '"method":"credential"' | head -n 1
+      return 0
+    fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+orphan_found() {
+  local out
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  "$LAB_DIR/identity.sh" orphan-agent >/dev/null || return 1
+  for _ in $(seq 1 100); do
+    out="$(auditd findings --tenant "$TENANT" 2>&1 || true)"
+    if printf '%s' "$out" | grep -q 'batch-bot'; then printf '%s\n' "$out"; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+
 # Before anything is running.
 expect "preflight passes on a clean machine" 0 "preflight: passed" "$LAB_DIR/preflight.sh"
 mkdir "$work/empty"
 LAB_BIN="$work/empty" expect "preflight names a missing binary" 1 "auditd is not in" "$LAB_DIR/preflight.sh"
 expect "seed refuses when the lab is not running" 1 "Run up.sh first" "$LAB_DIR/seed.sh"
 expect "smoke refuses when the lab is not seeded" 1 "Run seed.sh first" "$LAB_DIR/smoke.sh"
+expect "identity refuses when the lab is not seeded" 1 "Run seed.sh first" "$LAB_DIR/identity.sh" grants-basic
 expect "down on a clean machine is fine" 0 "lab: nothing left" "$LAB_DIR/down.sh"
 
 # Something else holds the port. It accepts and closes, as a real server would.
@@ -85,6 +122,7 @@ for run in 1 2; do
   expect "run $run: the collector waits for its credential" 1 "Run seed.sh first" "$LAB_DIR/ctl.sh" collector start
   expect "run $run: seed" 0 "lab: seeded" "$LAB_DIR/seed.sh"
   expect "run $run: both programs are running" 0 "collector    running" "$LAB_DIR/ctl.sh" status
+  expect "run $run: the mock sources are running" 0 "mock    running" "$LAB_DIR/ctl.sh" status
   first="$(grep '^export TENANT=' "$LAB_ENV_OUT")"
   expect "run $run: seed again changes nothing" 0 "already seeded" "$LAB_DIR/seed.sh"
   check "run $run: the tenant is the same after seeding twice" [ "$first" = "$(grep '^export TENANT=' "$LAB_ENV_OUT")" ]
@@ -94,10 +132,20 @@ for run in 1 2; do
   expect "run $run: collect-logs" 0 "lab-logs-" "$LAB_DIR/collect-logs.sh"
   bundle="$(ls "$LAB_LOG_DIR"/lab-logs-*.tar.gz | tail -n 1)"
   listing="$(tar -tzf "$bundle")"
-  for part in state.txt ingest.log collector.log files.txt verify.txt; do
+  for part in state.txt ingest.log collector.log mock.log files.txt verify.txt connectors.txt; do
     check "run $run: the bundle holds $part" grep -q "$part" <<<"$listing"
   done
   check "run $run: the bundle does not hold the token" sh -c "! tar -xzOf '$bundle' | grep -q tge_"
+  # The identity scripts: a grant pulled from the mock provider joins a run's chain.
+  expect "run $run: identity refuses a script it does not know" 2 "usage: identity.sh" "$LAB_DIR/identity.sh" nothing
+  expect "run $run: identity needs grants-basic first" 1 "play grants-basic first" "$LAB_DIR/identity.sh" owner-leaves
+  expect "run $run: kill the mock sources" 0 "mock: killed" "$LAB_DIR/ctl.sh" mock kill
+  expect "run $run: identity refuses when the mock is down" 1 "ctl.sh mock start" "$LAB_DIR/identity.sh" grants-basic
+  expect "run $run: start the mock sources" 0 "mock: started" "$LAB_DIR/ctl.sh" mock start
+  expect "run $run: identity grants-basic" 0 "identity: grants-basic written" "$LAB_DIR/identity.sh" grants-basic
+  expect "run $run: a script is played once" 1 "already played" "$LAB_DIR/identity.sh" grants-basic
+  expect "run $run: a run under the grant begins its chain at the grant" 0 "credential" grant_chain
+  expect "run $run: an agent with no owner raises a finding on its own" 0 "no_owner" orphan_found
   # Taking one program away and bringing it back, as the human tests do.
   expect "run $run: kill the collector" 0 "collector: killed" "$LAB_DIR/ctl.sh" collector kill
   expect "run $run: status shows it gone" 0 "collector    not running" "$LAB_DIR/ctl.sh" status

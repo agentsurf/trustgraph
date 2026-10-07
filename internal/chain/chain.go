@@ -13,7 +13,11 @@ import (
 
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/identity"
+	"github.com/agentsurf/trustgraph/internal/pack"
 )
+
+func strOf(v any) string { s, _ := v.(string); return s }
 
 // MaxNodes bounds one chain.
 const MaxNodes = 5000
@@ -133,6 +137,38 @@ func Query(ctx context.Context, tx *db.Tx, tenant, start string, asOf time.Time)
 		}
 		ev := v.(map[string]any)
 		ev[contract.FieldIngestSeq] = nodes[id].seq
+		// Who each principal was when the event happened, as known then.
+		at := contract.SortableTime(strOf(ev[contract.FieldEventTime]))
+		principals, _ := ev[contract.FieldPrincipal].([]any)
+		var resolved []any
+		for pos, p := range principals {
+			pm, _ := p.(map[string]any)
+			ent, err := identity.ResolvePrincipal(ctx, tx, tenant, strOf(pm["system"]), strOf(pm["id"]), at, t)
+			if err != nil {
+				return nil, err
+			}
+			if ent == nil {
+				continue
+			}
+			m := ent.Map()
+			m["position"] = pos
+			owned := pack.Owned{Entity: ent.ID}
+			if err := identity.OwnerOf(ctx, tx, tenant, &owned, at, t); err != nil {
+				return nil, err
+			}
+			if owned.OwnerRaw != "" {
+				owner := map[string]any{"named": owned.OwnerRaw, "active": owned.OwnerActive}
+				if owned.Owner != nil {
+					owner["entity"] = owned.Owner.ID
+					owner["alias"] = owned.Owner.Alias
+				}
+				m["owner"] = owner
+			}
+			resolved = append(resolved, m)
+		}
+		if resolved != nil {
+			ev["resolved_principal"] = resolved
+		}
 		nodeList = append(nodeList, ev)
 		sources[nodes[id].src] = true
 	}

@@ -104,6 +104,18 @@ func samples(t *testing.T) []Draft {
 		func() (Draft, error) {
 			return ApprovalGranted(ApprovalGrantedParams{Core: core, ApprovalID: "appr-1", Task: "update-crm"})
 		},
+		func() (Draft, error) {
+			return IamGrant(IamGrantParams{Core: core, GrantID: "g-1", Subject: "00u1", SubjectKind: "agent", Permission: "crm.write", Standing: true, CredentialID: str("cred-1")})
+		},
+		func() (Draft, error) {
+			return IamRevoke(IamRevokeParams{Core: core, GrantID: "g-1", Subject: "00u1"})
+		},
+		func() (Draft, error) {
+			return IamIdentifierAssigned(IamIdentifierAssignedParams{Core: core, Subject: "00u1", SubjectKind: "human", System: "email", Identifier: "alice@acme.test"})
+		},
+		func() (Draft, error) {
+			return IamSubjectDeactivated(IamSubjectDeactivatedParams{Core: core, Subject: "00u1"})
+		},
 	}
 	var out []Draft
 	for _, b := range build {

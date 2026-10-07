@@ -29,6 +29,10 @@ else
   short_out="$(grant --tenant lab --grantee visitor@lab.example --ttl 45s)"
   staff_out="$(grant --tenant lab --grantee sre@vendor.example --staff --reason "lab support case 1" --ttl 1h)"
   other_grant_out="$(grant --tenant other --grantee auditor@other.example --ttl 24h)"
+  operator_out="$(grant --tenant lab --grantee operator@lab.example --operator --reason "lab identity corrections" --ttl 24h)"
+  # Pull connectors: the service reads two third parties' audit logs.
+  "$LAB_BIN/auditd" connector add --tenant lab --name idp --kind idp-audit --url "http://$LAB_MOCK/idp/audit" >/dev/null
+  "$LAB_BIN/auditd" connector add --tenant lab --name agent-registry --kind agent-registry --url "http://$LAB_MOCK/registry/audit" >/dev/null
   umask 077
   cat > "$COLLECTOR_ENV" <<ENV
 AUDITCOL_LISTEN="$LAB_COLLECTOR"
@@ -56,6 +60,10 @@ export TEAM_TOKEN="$(value "$team_out" token)"
 export SHORT_TOKEN="$(value "$short_out" token)"
 export STAFF_TOKEN="$(value "$staff_out" token)"
 export OTHER_TOKEN="$(value "$other_grant_out" token)"
+export OPERATOR_TOKEN="$(value "$operator_out" token)"
+# The mock identity provider and agent registry, and where their records are.
+export MOCK="http://$LAB_MOCK"
+export MOCK_DIR="$MOCK_DIR"
 export TENANT="$(value "$tenant_out" tenant_id)"
 export OTHER_TENANT="$(value "$other_out" tenant_id)"
 export TENANT_KEY_ID="$(value "$tenant_out" key_id)"
@@ -93,7 +101,8 @@ say "OTHER_TENANT   $OTHER_TENANT"
 say "collector      $TRUSTGRAPH_COLLECTOR (pid $(running_pid collector)), signing key $COLLECTOR_KEY_ID"
 say "ingest         $TRUSTGRAPH_ENDPOINT"
 say "API            $API"
-say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant)"
+say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant), OPERATOR_TOKEN"
+say "connectors     idp and agent-registry, reading the mock sources at $MOCK"
 say "tokens         in $LAB_ENV_OUT and $COLLECTOR_ENV (shown once at creation; not printed here)"
 say "public key     $TENANT_PUBLIC_KEY"
 say "next: source $LAB_ENV_OUT"

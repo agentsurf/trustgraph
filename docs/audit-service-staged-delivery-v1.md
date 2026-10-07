@@ -292,6 +292,8 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 - Attribution stays correct as people join, move and leave.
 - The first findings that alarm a customer exist: orphaned agents and unused permissions.
 
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-6.md`. Three things differ from the steps below. The lab's demo agent stamps its events with the time it runs, so step 3 uses the run made in step 2, a few minutes earlier, in place of last month's; the automated test covers a run dated a year back. Agents registered by earlier demo runs name an owner the mock provider has never heard of, so once the provider's directory is known they are reported as orphans too, with reason `owner_unknown`; step 8 binds that owner to a person and those findings close on their own. And an override takes effect when its event has been sealed and indexed, a few seconds after the request.)*
+
 **Human test**
 
 1. Start the mock identity provider script `grants-basic`. *Expect:* `iam.grant` events appear, marked attested, with the provider named as the source.
@@ -445,7 +447,8 @@ deploy/lab/
   preflight.sh            checks the machine
   up.sh  down.sh          start with a health check; stop and remove all data
   seed.sh                 tenants, credentials, read grants and the collector's key; writes lab.env
-  ctl.sh                  start, stop or kill ingest or the collector
+  ctl.sh                  start, stop or kill ingest, the collector or the mock sources
+  identity.sh             plays a script against the mock identity provider and agent registry
   fault-suite.sh          the stage 3 suite: a load, a fault, and the accounting check
   demo-agent.sh           a demo agent runtime and tool gateway that produce one chain
   smoke.sh                end-to-end check, under two minutes
@@ -468,6 +471,7 @@ test/acceptance/
 | `auditd all` | Ingest, sealer and later roles as separate services | 1 |
 | `audit-sample` | A customer's service | 1 |
 | `auditcol`, the audit collector | The collector beside the customer's services | 2 |
+| `audit-sample mock`, with `data/mock/idp.jsonl` and `registry.jsonl` | An identity provider's and an agent registry's audit logs, which the service pulls | 6 |
 
 **Lab assumptions, where the design still has open decisions.** The service owns the evidence store and a second directory plays the customer's anchor. The fail-closed defaults are the proposed set. When those decisions are made, update the lab to match and note it in the release.
 
@@ -479,7 +483,7 @@ test/acceptance/
 | --- | --- |
 | Operating system | macOS or Linux, on the architecture the bundle was built for |
 | Disk | 1 GB free |
-| Free ports | Three, set in `.env` (defaults 4318 for the collector, 4319 for ingest, 4320 for the read API) |
+| Free ports | Four, set in `.env` (defaults 4318 for the collector, 4319 for ingest, 4320 for the read API, 4321 for the mock sources) |
 | Network | None |
 | Tools | `bash`, `curl`, `tar`. Nothing else |
 

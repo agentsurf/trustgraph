@@ -1,0 +1,17 @@
+class: iam.grant
+version: 1
+owner: identity-platform
+description: A permission was granted, as the identity provider's audit log records it.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: user_access
+extension:
+  grant_id:      {type: string, required: true}
+  subject:       {type: string, required: true, description: "Who received the permission: the provider's own id for them"}
+  subject_kind:  {type: enum, values: [human, agent, service], required: true}
+  permission:    {type: string, required: true}
+  standing:      {type: boolean, required: true, description: "true for a persistent grant, false for one requested for a single piece of work"}
+  credential_id: {type: string, description: "The token or session issued under the grant"}
+  expires_at:    {type: timestamp}
+sensitive: []

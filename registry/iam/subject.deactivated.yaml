@@ -1,0 +1,12 @@
+class: iam.subject.deactivated
+version: 1
+owner: identity-platform
+description: A subject left or was deactivated in the identity provider.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: account_change
+extension:
+  subject: {type: string, required: true}
+  reason:  {type: string}
+sensitive: []

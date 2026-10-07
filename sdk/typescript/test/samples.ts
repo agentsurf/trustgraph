@@ -62,6 +62,15 @@ export function drafts(): Draft[] {
     }),
     audit.policyDecision({ principal: WHO, outcome: "allowed", policy: "tool-allowlist", decision: "allowed", call_id: "call-1" }),
     audit.approvalGranted({ principal: WHO, outcome: "allowed", approval_id: "appr-1", task: "update-crm" }),
+    audit.iamGrant({
+      principal: WHO, outcome: "succeeded", grant_id: "g-1", subject: "00u1", subject_kind: "agent",
+      permission: "crm.write", standing: true, credential_id: "cred-1",
+    }),
+    audit.iamRevoke({ principal: WHO, outcome: "succeeded", grant_id: "g-1", subject: "00u1" }),
+    audit.iamIdentifierAssigned({
+      principal: WHO, outcome: "succeeded", subject: "00u1", subject_kind: "human", system: "email", identifier: "alice@acme.test",
+    }),
+    audit.iamSubjectDeactivated({ principal: WHO, outcome: "succeeded", subject: "00u1" }),
   ];
 }
 

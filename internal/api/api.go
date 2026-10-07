@@ -53,6 +53,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/export", s.export)
 	mux.HandleFunc("GET /v1/chains", s.chains)
 	mux.HandleFunc("GET /v1/questions/{name}", s.question)
+	mux.HandleFunc("GET /v1/resolution", s.resolution)
+	mux.HandleFunc("POST /v1/resolution/overrides", s.override)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintln(w, "ok")
@@ -105,6 +107,9 @@ type readOptions struct {
 	// wholeTenant is set for reads that cross services, such as a chain. A
 	// grant limited to some sources or classes cannot make them.
 	wholeTenant bool
+	// operator is set for a change an operator makes. Only an operator
+	// grant may make it.
+	operator bool
 }
 
 func (s *Server) authorizeWith(w http.ResponseWriter, r *http.Request, q access.Query, o readOptions, extra ...audit.Draft) (access.Grant, access.Narrowed, bool) {
@@ -164,6 +169,10 @@ func (s *Server) authorizeWith(w http.ResponseWriter, r *http.Request, q access.
 			reason = "not_yet_valid"
 		}
 		deny(reason, err)
+		return g, access.Narrowed{}, false
+	}
+	if o.operator && g.Kind != access.KindOperator {
+		deny("not_operator", errors.New("only an operator grant may change how identifiers resolve"))
 		return g, access.Narrowed{}, false
 	}
 	n, err := g.Scope.Narrow(q)

@@ -65,6 +65,15 @@ def drafts() -> list[Draft]:
         ),
         classes.policy_decision(principal=WHO, outcome="allowed", policy="tool-allowlist", decision="allowed", call_id="call-1"),
         classes.approval_granted(principal=WHO, outcome="allowed", approval_id="appr-1", task="update-crm"),
+        classes.iam_grant(
+            principal=WHO, outcome="succeeded", grant_id="g-1", subject="00u1", subject_kind="agent",
+            permission="crm.write", standing=True, credential_id="cred-1",
+        ),
+        classes.iam_revoke(principal=WHO, outcome="succeeded", grant_id="g-1", subject="00u1"),
+        classes.iam_identifier_assigned(
+            principal=WHO, outcome="succeeded", subject="00u1", subject_kind="human", system="email", identifier="alice@acme.test",
+        ),
+        classes.iam_subject_deactivated(principal=WHO, outcome="succeeded", subject="00u1"),
     ]
 
 

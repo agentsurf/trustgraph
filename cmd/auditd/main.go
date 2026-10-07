@@ -27,12 +27,16 @@ import (
 	"github.com/agentsurf/trustgraph/internal/api"
 	"github.com/agentsurf/trustgraph/internal/app"
 	"github.com/agentsurf/trustgraph/internal/completeness"
+	"github.com/agentsurf/trustgraph/internal/connect"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
+	"github.com/agentsurf/trustgraph/internal/pack/iam"
+	"github.com/agentsurf/trustgraph/internal/pack/platform"
 	"github.com/agentsurf/trustgraph/internal/redact"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -44,7 +48,8 @@ Run the service
   all              every role in one process (the default for testing)
   ingest           accept events and write them to the evidence log
   sealer           seal accepted segments into signed checkpoints
-  worker           build the index from sealed checkpoints
+  worker           build the index, aliases and edges from sealed checkpoints
+  connector        pull third parties' audit logs into the evidence log
   api              serve reads, each under a grant and each recorded
 
 Reports
@@ -54,9 +59,14 @@ Reports
 Read access
   grant create     --tenant <id or name> --grantee <who> --ttl <duration>
                    [--source a,b] [--class a,b] [--from <time>] [--to <time>]
-                   [--staff --reason <why>]
+                   [--staff --reason <why>] [--operator --reason <why>]
   grant list       --tenant <id or name>
   grant revoke     --id <grant id>
+
+Pull connectors
+  connector add    --tenant <id or name> --name <name> --kind <kind> --url <url> [--token <token>]
+  connector list   [--tenant <id or name>]
+  connector kinds                    the kinds this binary has, and what each cannot see
 
 Views
   rebuild          --tenant <id or name>    empty the index and refill it from the evidence log
@@ -74,6 +84,8 @@ Run "auditd <command> -h" for a command's flags.
 func main() {
 	// The packs compiled into this binary.
 	pack.Register(agent.Pack{})
+	pack.Register(iam.Pack{})
+	pack.Register(platform.Pack{})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
@@ -86,7 +98,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var err error
 	switch cmd := args[0]; {
-	case cmd == "all" || cmd == "ingest" || cmd == "sealer" || cmd == "worker" || cmd == "api":
+	case cmd == "connector" && len(args) > 1 && args[1] == "add":
+		err = connectorAdd(ctx, args[2:], stdout, stderr)
+	case cmd == "connector" && len(args) > 1 && args[1] == "list":
+		err = connectorList(ctx, args[2:], stdout, stderr)
+	case cmd == "connector" && len(args) > 1 && args[1] == "kinds":
+		err = connectorKinds(stdout)
+	case cmd == "all" || cmd == "ingest" || cmd == "sealer" || cmd == "worker" || cmd == "api" || cmd == "connector":
 		err = serve(ctx, cmd, args[1:], stderr)
 	case cmd == "tenant" && len(args) > 1 && args[1] == "create":
 		err = tenantCreate(ctx, args[2:], stdout, stderr)
@@ -167,6 +185,7 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	interval := fs.Duration("seal-interval", envDuration("TRUSTGRAPH_SEAL_INTERVAL", 2*time.Second), "how often the sealer looks for segments [TRUSTGRAPH_SEAL_INTERVAL]")
 	lookback := fs.Duration("lookback", 2*time.Hour, "how far back each sealing pass lists; a full scan runs every 300 passes")
 	grace := fs.Duration("grace", envDuration("TRUSTGRAPH_GRACE", 5*time.Minute), "how long a sequence hole may stay unexplained before it is a loss finding [TRUSTGRAPH_GRACE]")
+	pullInterval := fs.Duration("pull-interval", envDuration("TRUSTGRAPH_PULL_INTERVAL", 30*time.Second), "how often each connector is pulled [TRUSTGRAPH_PULL_INTERVAL]")
 	silentAfter := fs.Duration("silent-after", envDuration("TRUSTGRAPH_SILENT_AFTER", 2*time.Minute), "how long after its last heartbeat a running emitter is taken to be dead [TRUSTGRAPH_SILENT_AFTER]")
 	if err := parse(fs, args, &cfg); err != nil {
 		return err
@@ -199,7 +218,7 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	var wg sync.WaitGroup
 	stopHTTP := func() {}
 	stopAPI := func() {}
-	errs := make(chan error, 4)
+	errs := make(chan error, 5)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -277,6 +296,23 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		go func() {
 			defer wg.Done()
 			if err := ix.Run(ctx, *indexInterval); err != nil {
+				errs <- err
+			}
+		}()
+	}
+
+	if role == "all" || role == "connector" {
+		reg, err := cfg.OpenRegistry()
+		if err != nil {
+			return err
+		}
+		// A connector writes straight to the evidence log, as ingest does.
+		runner := &connect.Runner{DB: database, Log: log, Recorder: &ingest.Local{Registry: reg, Store: evidence}}
+		log.Info("connectors are running", "interval", pullInterval.String(), "kinds", strings.Join(connect.Kinds(), ","))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := runner.Run(ctx, *pullInterval); err != nil {
 				errs <- err
 			}
 		}()
@@ -518,7 +554,8 @@ func grantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	from := fs.String("from", "", "limit to events received at or after this time")
 	to := fs.String("to", "", "limit to events received before this time")
 	staff := fs.Bool("staff", false, "the grantee is the service's own staff; every use is shown to the tenant")
-	reason := fs.String("reason", "", "why the access is needed; required for staff")
+	operator := fs.Bool("operator", false, "the grantee may also override how identifiers resolve")
+	reason := fs.String("reason", "", "why the access is needed; required for staff and operator")
 	by := fs.String("granted-by", envOr("USER", "operator"), "who is giving the grant")
 	if err := parse(fs, args, &cfg); err != nil {
 		return err
@@ -536,8 +573,13 @@ func grantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 	kind := access.KindRead
-	if *staff {
+	switch {
+	case *staff && *operator:
+		return &usageError{"a grant is --staff or --operator, not both"}
+	case *staff:
 		kind = access.KindStaff
+	case *operator:
+		kind = access.KindOperator
 	}
 	g, token, err := access.Create(ctx, database, access.New{
 		Tenant: t.ID, Grantee: *grantee, Kind: kind, TTL: *ttl, GrantedBy: *by, Reason: *reason,
@@ -772,6 +814,13 @@ func findingsReport(ctx context.Context, args []string, stdout, stderr io.Writer
 		case completeness.KindSilent:
 			fmt.Fprintf(stdout, "%s  silent_emitter  %v stopped reporting with no final heartbeat; last heard %v  [%s]\n",
 				f.ID, f.Body["emitter_instance"], f.Body["last_heartbeat"], state)
+		case identity.KindOrphan:
+			why := map[string]string{
+				"no_owner":       "the registry names no owner",
+				"owner_unknown":  fmt.Sprintf("its owner %v is not known to the identity provider", f.Body["owner"]),
+				"owner_departed": fmt.Sprintf("its owner %v has left", f.Body["owner"]),
+			}[fmt.Sprint(f.Body["reason"])]
+			fmt.Fprintf(stdout, "%s  orphan_agent  nobody answers for agent %s: %s (%v)  [%s]\n", f.ID, f.Subject, why, f.Body["reason"], state)
 		default:
 			fmt.Fprintf(stdout, "%s  %s  %s  [%s]\n", f.ID, f.Kind, f.Subject, state)
 		}
@@ -837,5 +886,86 @@ func emitterRevoke(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 	fmt.Fprintf(stdout, "revoked %s\n", *id)
+	return nil
+}
+
+func connectorAdd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("connector add", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	name := fs.String("name", "", "a name for this connector; it becomes the source id of its events")
+	kind := fs.String("kind", "", "which connector: "+strings.Join(connect.Kinds(), ", "))
+	url := fs.String("url", "", "where the audit log is read from")
+	token := fs.String("token", "", "bearer token for the audit log, if it needs one")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || *name == "" || *kind == "" || *url == "" {
+		return &usageError{"connector add needs --tenant, --name, --kind and --url"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	settings := map[string]string{"url": *url}
+	if *token != "" {
+		settings["token"] = *token
+	}
+	if err := connect.Add(ctx, database, connect.Config{Tenant: t.ID, Name: *name, Kind: *kind, Settings: settings}); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "connector=%s\ntenant_id=%s\nkind=%s\nsource_id=%s\n", *name, t.ID, *kind, *name)
+	return nil
+}
+
+func connectorList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("connector list", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name (default: all)")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	id := ""
+	if *tenant != "" {
+		t, err := control.FindTenant(ctx, database, *tenant)
+		if err != nil {
+			return err
+		}
+		id = t.ID
+	}
+	list, err := connect.List(ctx, database, id)
+	if err != nil {
+		return err
+	}
+	for _, c := range list {
+		st, err := connect.StatusOf(ctx, database, c)
+		if err != nil {
+			return err
+		}
+		// The token is a secret and is never printed.
+		fmt.Fprintf(stdout, "%s  %s  %s  %s  position=%q  events=%d\n", c.Tenant, c.Name, c.Kind, c.Settings["url"], st.Position, st.Events)
+	}
+	return nil
+}
+
+func connectorKinds(stdout io.Writer) error {
+	for _, kind := range connect.Kinds() {
+		c, _ := connect.Find(kind)
+		m := c.Manifest()
+		fmt.Fprintf(stdout, "%s\n  %s\n  emits: %s\n", m.Kind, m.Description, strings.Join(m.Emits, ", "))
+		for _, blind := range m.CannotSee {
+			fmt.Fprintf(stdout, "  cannot see: %s\n", blind)
+		}
+	}
 	return nil
 }

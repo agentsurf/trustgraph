@@ -11,6 +11,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/chain"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/db"
+	"github.com/agentsurf/trustgraph/internal/identity"
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/pack/agent"
@@ -451,6 +452,11 @@ type graph struct {
 
 func (g graph) Chain(ctx context.Context, id string, asOf time.Time) (map[string]any, error) {
 	return chain.Query(ctx, g.tx, g.tenant, id, asOf)
+}
+
+func (g graph) Owned(ctx context.Context, system string, asOf time.Time) ([]pack.Owned, error) {
+	at := contract.FormatSortable(asOf)
+	return identity.Owned(ctx, g.tx, g.tenant, system, at, at)
 }
 
 // One tenant's chain never reaches another tenant's events.
