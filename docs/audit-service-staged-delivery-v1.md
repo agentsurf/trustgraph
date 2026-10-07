@@ -368,6 +368,8 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 - An inferred link is shown as inferred, with a number that was computed.
 - Being wrong is handled in the open: superseded, both versions kept, corrections issued.
 
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-8.md`. The scripts are `deploy/lab/demo-outbox.sh`, `./demo-agent.sh --vendor echo|silent [--competing n]` and `./vendor.sh late-contradiction`. A correction is raised when something was reported on the old edge, so the checklist reads the chain before the contradiction arrives.)*
+
 **Human test**
 
 1. Run `lab/demo-outbox.sh --commit`. *Expect:* one `record.effect` event, and the row is in the demo database.
@@ -451,6 +453,8 @@ deploy/lab/
   seed.sh                 tenants, credentials, read grants and the collector's key; writes lab.env
   ctl.sh                  start, stop or kill ingest, the collector or the mock sources
   identity.sh             plays a script against the mock identity provider and agent registry
+  demo-outbox.sh          a demo service that commits or rolls back a change with its outbox record
+  vendor.sh               plays a script against the mock system of record
   fault-suite.sh          the stage 3 suite: a load, a fault, and the accounting check
   demo-agent.sh           a demo agent runtime and tool gateway that produce one chain
   smoke.sh                end-to-end check, under two minutes
@@ -474,6 +478,8 @@ test/acceptance/
 | `audit-sample` | A customer's service | 1 |
 | `auditcol`, the audit collector | The collector beside the customer's services | 2 |
 | `audit-sample mock`, with `data/mock/idp.jsonl` and `registry.jsonl` | An identity provider's and an agent registry's audit logs, which the service pulls | 6 |
+| `data/mock/vendor.jsonl`, served by the same mock | A system of record's audit log of changes | 8 |
+| `audit-sample outbox`, with `data/demo/demo.db` | A customer's service that keeps an outbox table in its own database | 8 |
 
 **Lab assumptions, where the design still has open decisions.** The service owns the evidence store and a second directory plays the customer's anchor. The fail-closed defaults are the proposed set. When those decisions are made, update the lab to match and note it in the release.
 

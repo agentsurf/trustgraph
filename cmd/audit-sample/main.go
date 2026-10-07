@@ -38,6 +38,8 @@ const usage = `usage: audit-sample <command> [flags]
   mock    serve the audit logs of a mock identity provider and a mock agent
           registry, for the pull connectors to read
   record  append a record to one of the mock audit logs
+  outbox  a demo service that writes a change and its audit event in one
+          database transaction, and commits or rolls back
   send    post events straight to the ingest gateway (needs --direct)
 
 Run "audit-sample <command> -h" for a command's flags.
@@ -54,6 +56,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "mock" {
 		return mock(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "outbox" {
+		return outbox(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "record" {
 		return record(args[1:], stdout, stderr)

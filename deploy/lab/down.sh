@@ -13,7 +13,7 @@ if [ -d "$DATA_DIR" ]; then
   rm -rf "$DATA_DIR"
 fi
 rm -rf "$RUN_DIR"
-rm -f "$LAB_ENV_OUT" "$LAB_DIR/run.env" "$(log_file ingest)" "$(log_file collector)" "$(log_file mock)"
+rm -f "$LAB_ENV_OUT" "$LAB_DIR/run.env" "$LAB_DIR/outbox.env" "$(log_file ingest)" "$(log_file collector)" "$(log_file mock)"
 
 left=""
 [ -e "$DATA_DIR" ] && left="$left $DATA_DIR"

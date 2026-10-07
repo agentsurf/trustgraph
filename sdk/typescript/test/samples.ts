@@ -44,6 +44,10 @@ export function drafts(): Draft[] {
     audit.sourceChecked({
       principal: WHO, outcome: "succeeded", connector: "idp", kind: "idp-audit", position: "42", records: 3,
     }),
+    audit.recordEffect({
+      principal: WHO, outcome: "succeeded", system: "salesforce", record: "account/42", operation: "updated",
+      change_id: "chg-1", actor: "crm-helper",
+    }),
     audit.sampleAction({ principal: WHO, outcome: "succeeded", operation: "transfer", amount: 12.5 }),
     audit.sampleView({ principal: WHO, outcome: "succeeded", page: "/home" }),
     audit.agentIdentityRegistered({

@@ -106,8 +106,59 @@ func (d *DB) migrate(ctx context.Context) error {
 	if _, err := p.Up(ctx); err != nil {
 		return fmt.Errorf("migrations: %w", err)
 	}
+	if err := d.appendOnly(ctx); err != nil {
+		return err
+	}
 	if d.Dialect == Postgres {
 		return d.rowLevelSecurity(ctx)
+	}
+	return nil
+}
+
+// AppendOnlyTables are the claims: rows that are never edited. A correction
+// is a new row that supersedes the old one.
+var AppendOnlyTables = []string{"edges", "aliases"}
+
+// appendOnly makes the database itself refuse an update or a delete on the
+// claim tables. A rebuild of a tenant's views is the one thing that may
+// delete, and only for a tenant it has named in view_rebuilds within the
+// same transaction. It is safe to run again.
+func (d *DB) appendOnly(ctx context.Context) error {
+	const why = "is append-only: a correction is a new row that supersedes the old one"
+	var stmts []string
+	if d.Dialect == Postgres {
+		var have int
+		if err := d.QueryRowContext(ctx, `select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+			where t.tgname = 'append_only' and c.relname = any($1) and c.relnamespace = current_schema()::regnamespace`, AppendOnlyTables).Scan(&have); err != nil {
+			return fmt.Errorf("append-only guard: %w", err)
+		}
+		if have == len(AppendOnlyTables) {
+			return nil
+		}
+		stmts = append(stmts, `create or replace function append_only() returns trigger language plpgsql as $$
+			begin
+				if tg_op = 'DELETE' and exists (select 1 from view_rebuilds where tenant_id = old.tenant_id) then
+					return old;
+				end if;
+				raise exception '% `+why+`', tg_table_name;
+			end $$`)
+		for _, t := range AppendOnlyTables {
+			stmts = append(stmts,
+				fmt.Sprintf(`drop trigger if exists append_only on %s`, t),
+				fmt.Sprintf(`create trigger append_only before update or delete on %s for each row execute function append_only()`, t))
+		}
+	} else {
+		for _, t := range AppendOnlyTables {
+			stmts = append(stmts,
+				fmt.Sprintf(`create trigger if not exists %s_no_update before update on %s begin select raise(abort, '%s %s'); end`, t, t, t, why),
+				fmt.Sprintf(`create trigger if not exists %s_no_delete before delete on %s when not exists (select 1 from view_rebuilds where tenant_id = old.tenant_id)
+					begin select raise(abort, '%s %s'); end`, t, t, t, why))
+		}
+	}
+	for _, s := range stmts {
+		if _, err := d.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("append-only guard: %w", err)
+		}
 	}
 	return nil
 }

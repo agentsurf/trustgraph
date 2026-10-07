@@ -24,7 +24,7 @@ import (
 // The mock third parties. Each has an audit log, which here is a file of one
 // JSON record per line that a tester can read and add to. The pull
 // connectors read them over HTTP exactly as they would read a real one.
-var mockFeeds = map[string]string{"idp": "/idp/audit", "registry": "/registry/audit"}
+var mockFeeds = map[string]string{"idp": "/idp/audit", "registry": "/registry/audit", "vendor": "/vendor/audit"}
 
 func feedFile(dir, feed string) string { return filepath.Join(dir, feed+".jsonl") }
 
@@ -98,8 +98,8 @@ func mock(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "audit-sample: the mock cannot listen on %s: %v\n", *listen, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "mock identity provider   http://%s%s\nmock agent registry      http://%s%s\nrecords                  %s\n",
-		ln.Addr(), mockFeeds["idp"], ln.Addr(), mockFeeds["registry"], *dir)
+	fmt.Fprintf(stdout, "mock identity provider   http://%s%s\nmock agent registry      http://%s%s\nmock system of record    http://%s%s\nrecords                  %s\n",
+		ln.Addr(), mockFeeds["idp"], ln.Addr(), mockFeeds["registry"], ln.Addr(), mockFeeds["vendor"], *dir)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
@@ -119,7 +119,7 @@ func record(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("audit-sample record", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", "", "directory holding idp.jsonl and registry.jsonl")
-	feed := fs.String("feed", "", "which audit log: idp or registry")
+	feed := fs.String("feed", "", "which audit log: idp, registry or vendor")
 	kind := fs.String("type", "", "the record's type, such as grant, revoke, identifier.assigned, subject.deactivated, registered, rotated, retired")
 	ago := fs.Duration("ago", 0, "date the record this long ago, such as 720h (default: now)")
 	if err := fs.Parse(args); err != nil {
@@ -129,23 +129,14 @@ func record(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if _, ok := mockFeeds[*feed]; !ok || *dir == "" || *kind == "" {
-		fmt.Fprintln(stderr, "audit-sample: record needs --dir, --feed idp|registry and --type, then fields as name=value")
+		fmt.Fprintln(stderr, "audit-sample: record needs --dir, --feed idp|registry|vendor and --type, then fields as name=value")
 		return 2
 	}
 	if *ago < 0 {
 		fmt.Fprintln(stderr, "audit-sample: --ago cannot be negative; a record is not dated in the future")
 		return 2
 	}
-	existing, err := readFeed(*dir, *feed)
-	if err != nil {
-		fmt.Fprintln(stderr, "audit-sample:", err)
-		return 1
-	}
-	rec := map[string]any{
-		"id":   fmt.Sprintf("%s-%04d", *feed, len(existing)+1),
-		"time": contract.FormatTime(time.Now().Add(-*ago)),
-		"type": *kind,
-	}
+	rec := map[string]any{"time": contract.FormatTime(time.Now().Add(-*ago)), "type": *kind}
 	for _, pair := range fs.Args() {
 		name, value, ok := strings.Cut(pair, "=")
 		if !ok || name == "" || name == "id" || name == "time" || name == "type" {
@@ -161,26 +152,39 @@ func record(args []string, stdout, stderr io.Writer) int {
 			rec[name] = value
 		}
 	}
-	line, err := json.Marshal(rec)
-	if err != nil {
-		fmt.Fprintln(stderr, "audit-sample:", err)
-		return 1
-	}
-	if err := os.MkdirAll(*dir, 0o755); err != nil {
-		fmt.Fprintln(stderr, "audit-sample:", err)
-		return 1
-	}
-	f, err := os.OpenFile(feedFile(*dir, *feed), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err == nil {
-		_, err = f.Write(append(line, '\n'))
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}
+	line, err := appendFeed(*dir, *feed, rec)
 	if err != nil {
 		fmt.Fprintln(stderr, "audit-sample:", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "%s\n", line)
 	return 0
+}
+
+// appendFeed adds one record to a mock audit log, giving it the next id.
+func appendFeed(dir, feed string, rec map[string]any) ([]byte, error) {
+	existing, err := readFeed(dir, feed)
+	if err != nil {
+		return nil, err
+	}
+	rec["id"] = fmt.Sprintf("%s-%04d", feed, len(existing)+1)
+	if rec["time"] == nil {
+		rec["time"] = contract.FormatTime(time.Now())
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(feedFile(dir, feed), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.Write(append(line, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return line, err
 }

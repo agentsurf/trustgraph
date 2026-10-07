@@ -31,6 +31,7 @@ var keyFields = map[string][]string{
 	"agent.tool.result":         {"call_id"},
 	"policy.decision":           {"run_id", "call_id"},
 	"approval.granted":          {"approval_id", "agent_id"},
+	"record.effect":             {"change_id", "fingerprint"},
 }
 
 func (Pack) Keys(ev pack.Event) []pack.Key {
@@ -53,6 +54,18 @@ func (Pack) Keys(ev pack.Event) []pack.Key {
 		// What an agent did, apart from when: the same agent using the same
 		// tool on the same integration.
 		keys = append(keys, pack.Key{Name: "signature", Value: Signature(ev)})
+		// What a system of record may have to go on when it names no request.
+		keys = append(keys, pack.Key{Name: "actor_system", Value: ev.Extension("agent_id") + "|" + ev.Extension("integration")})
+		if v := ev.Extension("fingerprint"); v != "" {
+			keys = append(keys, pack.Key{Name: "fingerprint", Value: v})
+		}
+	}
+	if ev.Class == "record.effect" {
+		keys = append(keys, pack.Key{Name: "actor_system", Value: ev.Extension("actor") + "|" + ev.Extension("system")})
+		if v := ev.Extension("request_id"); v != "" {
+			// The request id the caller passed is the tool call's call id.
+			keys = append(keys, pack.Key{Name: "call_id", Value: v})
+		}
 	}
 	return keys
 }
@@ -72,13 +85,13 @@ func (Pack) Reaches(ev pack.Event) []string {
 	return nil
 }
 
-func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}, Credential{}} }
+func (Pack) Linkers() []pack.Linker { return []pack.Linker{PropagatedID{}, Credential{}, Effects{}} }
 
-func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}, Orphans{}} }
+func (Pack) Questions() []pack.Question { return []pack.Question{Incident{}, Orphans{}, Calibration{}} }
 
 func (Pack) Resolvers() []pack.Resolver { return []pack.Resolver{Registry{}} }
 
-func (Pack) Connectors() []pack.Connector { return []pack.Connector{RegistryFeed{}} }
+func (Pack) Connectors() []pack.Connector { return []pack.Connector{RegistryFeed{}, VendorAudit{}} }
 
 // rule joins two classes on an identifier both carry.
 type rule struct {

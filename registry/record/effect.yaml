@@ -1,0 +1,17 @@
+class: record.effect
+version: 1
+owner: systems-of-record
+description: A record changed in a system of record. Written by the service in the same transaction as the change, or attested by the vendor's audit log.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  system:      {type: string, required: true, description: "The system of record, as the coverage manifest names it"}
+  record:      {type: string, required: true, description: "What changed, such as account/42"}
+  operation:   {type: enum, values: [created, updated, deleted], required: true}
+  change_id:   {type: string, required: true, description: "The system's own id for this change. Two records of one change carry the same id"}
+  actor:       {type: string, required: true, description: "Who the system says made the change, in its own words"}
+  request_id:  {type: string, description: "The request id or idempotency key the caller passed, if the system kept it"}
+  fingerprint: {type: string, description: "A hash of what was changed, comparable with what the caller recorded"}
+sensitive: []

@@ -65,6 +65,27 @@ type Edge struct {
 	// later receipt time of what it rests on. It is not the wall clock, so
 	// replaying the evidence gives the same edge and the same as-of answers.
 	AssertedAt string
+	// Method, when set, is the join method of this edge. A linker that
+	// climbs the ladder itself, choosing the strongest join it can make,
+	// sets it; otherwise the linker's own method is used.
+	Method string
+	// Variant tells apart two claims about the same pair of events by the
+	// same method, such as the same join re-made with more candidates.
+	Variant string
+	// Supersedes, when set, is the id of the edge this one replaces, and
+	// Reason says why. The replaced edge is kept.
+	Supersedes string
+	Reason     string
+}
+
+// Claim is an edge that has been asserted and not superseded.
+type Claim struct {
+	ID         string
+	From, To   string
+	Type       string
+	Method     string
+	Confidence float64
+	Evidence   map[string]any
 }
 
 // Reader is what a linker may look at. It is read-only: a pack writes only
@@ -74,6 +95,9 @@ type Reader interface {
 	ByKey(ctx context.Context, name, value string) ([]Event, error)
 	// ByClass returns the events of a class, in sealed order.
 	ByClass(ctx context.Context, class string) ([]Event, error)
+	// Into returns the edges of a type that point at an event and have not
+	// been superseded.
+	Into(ctx context.Context, eventID, edgeType string) ([]Claim, error)
 }
 
 // Linker writes edges. There is one linker per join method.
@@ -107,6 +131,9 @@ type Chains interface {
 	// Summary counts the events that happened in a period, as received by
 	// a time, and names the checkpoint the count rests on.
 	Summary(ctx context.Context, from, to, asOf time.Time) (map[string]any, error)
+	// Calibration scores the inferred join methods against the cases a
+	// later exact join proved right or wrong, as of a time.
+	Calibration(ctx context.Context, asOf time.Time) (map[string]any, error)
 	// Findings returns the findings that were open as of a time.
 	Findings(ctx context.Context, asOf time.Time) ([]any, error)
 }

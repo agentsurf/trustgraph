@@ -14,4 +14,5 @@ extension:
   integration: {type: string, required: true}
   decision:    {type: enum, values: [allowed, denied], required: true}
   arguments:   {type: payload_ref}
+  fingerprint: {type: string, description: "A hash of what the call asks the system to change, comparable with what the system records"}
 sensitive: [arguments]

@@ -11,6 +11,8 @@
 #   AUDITCOL_SIGNING_KEY_FILE        the key written by "auditd keygen"
 #   AUDITCOL_REIDENTIFY_PUBLIC_KEY   printed by "auditd tenant create"
 #   AUDITCOL_LINES_GLOB              files of JSON event lines to read
+#   AUDITCOL_OUTBOX_DB               a service's SQLite database holding an audit_outbox table
+#   AUDITCOL_OUTBOX_INSTANCE         the emitter instance the outbox is sent as
 
 extensions:
   file_storage:
@@ -28,6 +30,13 @@ receivers:
     include: ["${env:AUDITCOL_LINES_GLOB}"]
     start_at: beginning
     storage: file_storage
+
+  # A service's outbox: rows written in the same transaction as the change.
+  auditoutbox:
+    driver: sqlite
+    dsn: ${env:AUDITCOL_OUTBOX_DB}
+    instance: ${env:AUDITCOL_OUTBOX_INSTANCE}
+    poll_interval: 300ms
 
 processors:
   # An event that does not fit the contract is refused back to the SDK.
@@ -79,6 +88,6 @@ service:
       processors: [auditvalidate, auditredact]
       exporters: [auditexport]
     logs/lines:
-      receivers: [file_log]
+      receivers: [file_log, auditoutbox]
       processors: [auditvalidate/lines, auditredact]
       exporters: [auditexport]

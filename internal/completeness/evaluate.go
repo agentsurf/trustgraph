@@ -428,7 +428,11 @@ func readHoles(ctx context.Context, tx *db.Tx, tenant string) ([]storedHole, err
 
 // Raise stores a finding and returns its id.
 func Raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, error) {
-	f.ID = contract.NewUUIDv7(time.Now())
+	// A finding that can be worked out twice, by a rebuild or by two
+	// processes at once, comes with its own id and is stored once.
+	if f.ID == "" {
+		f.ID = contract.NewUUIDv7(time.Now())
+	}
 	body, err := json.Marshal(f.Body)
 	if err != nil {
 		return "", err
@@ -440,7 +444,7 @@ func Raise(ctx context.Context, tx *db.Tx, tenant string, f *Finding) (string, e
 			return "", err
 		}
 	}
-	_, err = tx.Exec(ctx, `insert into findings (id, tenant_id, kind, subject, body, as_of, corrects) values (?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.Exec(ctx, `insert into findings (id, tenant_id, kind, subject, body, as_of, corrects) values (?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing`,
 		f.ID, tenant, f.Kind, f.Subject, string(body), f.AsOf, corrects)
 	return f.ID, err
 }

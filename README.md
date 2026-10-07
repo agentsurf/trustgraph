@@ -77,5 +77,5 @@ make bundle    # the lab bundle for outside testers, in dist/
 | 5 | Agent pack, first chain | Done |
 | 6 | Identity, pull connectors | Done |
 | 7 | Coverage, time, attestation pack | Done |
-| 8 | Effects, inferred edges, supersession | |
+| 8 | Effects, inferred edges, supersession | Done |
 | 9 | Retention, analytics, SIEM export, pages | |

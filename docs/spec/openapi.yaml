@@ -262,6 +262,9 @@ paths:
         reason (no_owner, owner_unknown, owner_departed); it takes no
         parameter. "access-review": the permissions held, when each was last
         used, and which were never used; it takes an optional "subject".
+        "calibration": for each inferred join method, how many links it
+        made, how many an exact join later settled, and how many of those
+        were right; it takes no parameter.
         "attestation": the evidence pack for a period, "from" and "to". Its
         consequence is of kind "pack", so the answer is signed with the
         tenant's key and kept: the response is {pack_id, pack, signature},

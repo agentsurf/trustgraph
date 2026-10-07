@@ -33,6 +33,9 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	agentID := fs.String("agent-id", "", "the agent's id (default: a new agent, registered by this run)")
 	owner := fs.String("owner", "alice@example.test", "the human who owns the agent and approves the work; empty registers an agent with no owner")
 	integration := fs.String("integration", "salesforce", "the system the tool calls go to")
+	vendor := fs.String("vendor", "", "have the mock system of record log the change the tool call makes: echo (it keeps the request id) or silent (it keeps only who and when)")
+	competing := fs.Int("competing", 0, "with --vendor, make this many other runs by the same agent first, so the change could have come from any of them")
+	mockDir := fs.String("mock-dir", os.Getenv("MOCK_DIR"), "where the mock sources keep their records [MOCK_DIR]")
 	credential := fs.String("credential", "", "the credential the agent acts with, as the identity provider issued it; recorded on the run")
 	collector := fs.String("collector", envOr("TRUSTGRAPH_COLLECTOR", "http://127.0.0.1:4318"), "the local collector [TRUSTGRAPH_COLLECTOR]")
 	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id [TRUSTGRAPH_TENANT]")
@@ -41,6 +44,20 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			return 0
 		}
 		return 2
+	}
+	switch {
+	case *vendor != "" && *vendor != "echo" && *vendor != "silent":
+		fmt.Fprintln(stderr, "audit-sample: --vendor is echo or silent")
+		return 2
+	case *vendor != "" && *mockDir == "":
+		fmt.Fprintln(stderr, "audit-sample: --vendor needs --mock-dir (or MOCK_DIR): where the mock system of record keeps its log")
+		return 2
+	case *competing < 0 || (*competing > 0 && *vendor == ""):
+		fmt.Fprintln(stderr, "audit-sample: --competing goes with --vendor and cannot be negative")
+		return 2
+	}
+	if *vendor != "" {
+		*repeat = *competing + 1
 	}
 	if *tools < 1 || *repeat < 1 {
 		fmt.Fprintln(stderr, "audit-sample: --tools and --repeat must be at least 1")
@@ -124,6 +141,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 
 	var lastRun, lastChain string
+	var callIDs []string
 	for n := 0; n < *repeat && !failed; n++ {
 		chain := audit.NewChain()
 		runCtx := audit.WithCorrelation(ctx, chain)
@@ -192,6 +210,7 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			}
 			// The integration call, carrying the chain id and using the
 			// request id as its idempotency key.
+			callIDs = append(callIDs, call.RequestID)
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+ln.Addr().String()+"/tools/"+tool, strings.NewReader(arguments))
 			call.Inject(req.Header)
 			req.Header.Set("Idempotency-Key", call.RequestID)
@@ -222,6 +241,26 @@ func agentDemo(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return ""
 	}
 	fmt.Fprintf(stdout, "agent_id=%s\nrun_id=%s\nchain_id=%s\n", agent, lastRun, lastChain)
+	if *vendor != "" && len(callIDs) > 0 && !failed {
+		// The system of record logs the change the last call made. In echo
+		// mode it kept the caller's request id; in silent mode it did not.
+		change := "chg-" + hex.EncodeToString(randomBytes(4))
+		rec := map[string]any{
+			"type": "change", "system": *integration, "record": "account/42", "operation": "updated",
+			"change_id": change, "actor": agent, "actor_kind": "agent",
+		}
+		if *vendor == "echo" {
+			rec["request_id"] = callIDs[len(callIDs)-1]
+		}
+		if _, err := appendFeed(*mockDir, "vendor", rec); err != nil {
+			fmt.Fprintln(stderr, "audit-sample: the mock system of record could not log the change:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "change_id=%s\nsystem=%s\ncall_id=%s\n", change, *integration, callIDs[len(callIDs)-1])
+		if len(callIDs) > 1 {
+			fmt.Fprintf(stdout, "other_call_id=%s\n", callIDs[0])
+		}
+	}
 	for _, c := range []struct{ name, class string }{
 		{"approval_event", "approval.granted"}, {"run_event", "agent.run.start"}, {"decision_event", "policy.decision"},
 		{"tool_call_event", "agent.tool.call"}, {"tool_result_event", "agent.tool.result"},

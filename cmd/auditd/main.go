@@ -26,6 +26,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/access"
 	"github.com/agentsurf/trustgraph/internal/api"
 	"github.com/agentsurf/trustgraph/internal/app"
+	"github.com/agentsurf/trustgraph/internal/chain"
 	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/connect"
 	"github.com/agentsurf/trustgraph/internal/contract"
@@ -77,6 +78,9 @@ Coverage
   coverage remove   --tenant <id or name> --source <id> [--note <why>]
   coverage versions --tenant <id or name>
 
+Join quality
+  calibration       --tenant <id or name>   how often each inferred join was right, where an exact join settled it
+
 Views
   rebuild          --tenant <id or name>    empty the index and refill it from the evidence log
 
@@ -113,6 +117,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = connectorList(ctx, args[2:], stdout, stderr)
 	case cmd == "connector" && len(args) > 1 && args[1] == "kinds":
 		err = connectorKinds(stdout)
+	case cmd == "calibration":
+		err = calibrationReport(ctx, args[1:], stdout, stderr)
 	case cmd == "coverage" && len(args) > 1 && args[1] == "show":
 		err = coverageShow(ctx, args[2:], stdout, stderr)
 	case cmd == "coverage" && len(args) > 1 && args[1] == "declare":
@@ -847,6 +853,12 @@ func findingsReport(ctx context.Context, args []string, stdout, stderr io.Writer
 				why = fmt.Sprintf("it is heard from, but sent %v events where it normally sends %v an hour", f.Body["received_in_window"], f.Body["expected_per_hour"])
 			}
 			fmt.Fprintf(stdout, "%s  silent_source  source %s has gone quiet: %s (%v)  [%s]\n", f.ID, f.Subject, why, f.Body["reason"], state)
+		case view.KindCorrection:
+			was, _ := f.Body["was"].(map[string]any)
+			is, _ := f.Body["is"].(map[string]any)
+			reads, _ := f.Body["reads_answered_with_the_old_edge"].([]any)
+			fmt.Fprintf(stdout, "%s  correction  event %s was linked to %v by %v (confidence %.2f) and is now linked to %v by %v: %v; %d earlier reads were answered with the old link  [%s]\n",
+				f.ID, f.Subject, was["from"], was["method"], was["confidence"], is["from"], is["method"], f.Body["reason"], len(reads), state)
 		case identity.KindOrphan:
 			why := map[string]string{
 				"no_owner":       "the registry names no owner",
@@ -1218,4 +1230,47 @@ func coverageVersions(ctx context.Context, args []string, stdout, stderr io.Writ
 			fmt.Fprintf(stdout, "%d  %s  %s  %d sources  %s\n", m.Version, m.CreatedAt, m.CreatedBy, len(m.Sources), m.Note)
 		}
 	})
+}
+
+// calibrationReport prints how often each inferred join method was right.
+func calibrationReport(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("calibration", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"calibration needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	var report map[string]any
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		report, err = chain.Calibration(ctx, tx, t.ID, time.Now())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "method\tlinks made\tsettled by an exact join\tright\taccuracy\tmean confidence stated")
+	for _, m := range report["methods"].([]any) {
+		row := m.(map[string]any)
+		accuracy, stated := "-", "-"
+		if a, ok := row["accuracy"].(float64); ok {
+			accuracy, stated = fmt.Sprintf("%.2f", a), fmt.Sprintf("%.2f", row["mean_stated_confidence"])
+		}
+		fmt.Fprintf(w, "%v\t%v\t%v\t%v\t%s\t%s\n", row["method"], row["links"], row["cases"], row["correct"], accuracy, stated)
+	}
+	w.Flush()
+	fmt.Fprintln(stdout, "A link is scored only when an exact join later settled it. A method whose accuracy is below the confidence it states needs retuning.")
+	return nil
 }

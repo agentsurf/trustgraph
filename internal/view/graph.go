@@ -45,6 +45,10 @@ func (g graph) Summary(ctx context.Context, from, to, asOf time.Time) (map[strin
 	return coverage.Summary(ctx, g.tx, g.tenant, from, to, asOf)
 }
 
+func (g graph) Calibration(ctx context.Context, asOf time.Time) (map[string]any, error) {
+	return chain.Calibration(ctx, g.tx, g.tenant, asOf)
+}
+
 func (g graph) Findings(ctx context.Context, asOf time.Time) ([]any, error) {
 	return coverage.FindingsAsOf(ctx, g.tx, g.tenant, asOf)
 }

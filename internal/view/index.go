@@ -214,6 +214,8 @@ func insertEvent(ctx context.Context, tx *db.Tx, tenant string, ev map[string]an
 func (ix *Indexer) Rebuild(ctx context.Context, tenant string) (int, error) {
 	err := ix.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
 		for _, q := range []string{
+			// Edges and aliases refuse a delete unless the tenant is named here.
+			`insert into view_rebuilds (tenant_id) values (?)`,
 			`delete from edges where tenant_id = ?`,
 			`delete from aliases where tenant_id = ?`,
 			`delete from entities where tenant_id = ?`,
@@ -221,6 +223,7 @@ func (ix *Indexer) Rebuild(ctx context.Context, tenant string) (int, error) {
 			`delete from event_principals where tenant_id = ?`,
 			`delete from events_idx where tenant_id = ?`,
 			`delete from cursors where tenant_id = ?`,
+			`delete from view_rebuilds where tenant_id = ?`,
 		} {
 			if _, err := tx.Exec(ctx, q, tenant); err != nil {
 				return err

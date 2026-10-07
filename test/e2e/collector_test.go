@@ -70,6 +70,8 @@ func newCollectorLab(t *testing.T, queueSize string) *collectorLab {
 		"AUDITCOL_SIGNING_KEY_FILE="+keyFile,
 		"AUDITCOL_REIDENTIFY_PUBLIC_KEY="+c.vars["reidentify_public_key"],
 		"AUDITCOL_LINES_GLOB="+filepath.Join(linesDir, "*.log"),
+		"AUDITCOL_OUTBOX_DB=file:"+filepath.Join(c.dir, "demo.db")+"?mode=rw&_pragma=busy_timeout(5000)",
+		"AUDITCOL_OUTBOX_INSTANCE=outbox/demo-ledger",
 	)
 	return c
 }

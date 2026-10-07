@@ -120,6 +120,32 @@ pack_now() {
   curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/questions/attestation?from=2020-01-01T00:00:00Z&to=$now" > "$work/pack.json" || return 1
   audit-verify --pack "$work/pack.json"
 }
+effect_chain() {
+  local out call
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  out="$("$LAB_DIR/demo-agent.sh" "$@")" || { printf '%s\n' "$out"; return 1; }
+  call="$(printf '%s\n' "$out" | sed -n 's/^tool_call_event=//p')"
+  for _ in $(seq 1 100); do
+    out="$(curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/chains?event=$call")"
+    if printf '%s' "$out" | grep -q '"class":"record.effect"'; then printf '%s' "$out" | grep -o '"method":"[a-z-]*"' | sort -u | tr '\n' ' '; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+correction_found() {
+  local out
+  # shellcheck disable=SC1090
+  . "$LAB_ENV_OUT"
+  for _ in $(seq 1 150); do
+    out="$(auditd findings --tenant "$TENANT" 2>&1 || true)"
+    if printf '%s' "$out" | grep -q 'correction  event'; then printf '%s\n' "$out"; return 0; fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
 orphan_found() {
   local out
   # shellcheck disable=SC1090
@@ -204,6 +230,14 @@ for run in 1 2; do
   expect "run $run: a pack made meanwhile is provisional, and verifies" 0 "PROVISIONAL" pack_now
   expect "run $run: start the mock sources again" 0 "mock: started" "$LAB_DIR/ctl.sh" mock start
   expect "run $run: the silence finding is resolved" 0 "the source is reporting again" silence_resolved
+  # Effects: the outbox, the join ladder, and a late contradiction.
+  expect "run $run: a rolled-back change leaves no row and no record" 0 "outbox_rows=0" "$LAB_DIR/demo-outbox.sh" --rollback
+  expect "run $run: demo-outbox refuses a flag it does not know" 2 "usage: demo-outbox.sh" "$LAB_DIR/demo-outbox.sh" --maybe
+  expect "run $run: vendor refuses a script it does not know" 2 "usage: vendor.sh" "$LAB_DIR/vendor.sh" nothing
+  expect "run $run: a change the vendor echoes is joined exactly" 0 '"method":"native-reference"' effect_chain --vendor echo
+  expect "run $run: a silent change is joined by actor and time" 0 '"method":"actor-time"' effect_chain --vendor silent --competing 1
+  expect "run $run: the vendor's late record" 0 "late-contradiction written" "$LAB_DIR/vendor.sh" late-contradiction
+  expect "run $run: the contradiction raises a correction" 0 "correction  event" correction_found
   # Taking one program away and bringing it back, as the human tests do.
   expect "run $run: kill the collector" 0 "collector: killed" "$LAB_DIR/ctl.sh" collector kill
   expect "run $run: status shows it gone" 0 "collector    not running" "$LAB_DIR/ctl.sh" status

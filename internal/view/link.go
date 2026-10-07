@@ -120,13 +120,39 @@ func (r reader) ByClass(ctx context.Context, class string) ([]pack.Event, error)
 	return scanEvents(rows)
 }
 
+func (r reader) Into(ctx context.Context, eventID, edgeType string) ([]pack.Claim, error) {
+	rows, err := r.tx.Query(ctx, `select e.id, e.from_event, e.to_event, e.type, e.method, e.confidence, e.evidence from edges e
+		where e.tenant_id = ? and e.to_event = ? and e.type = ?
+		  and not exists (select 1 from edges s where s.tenant_id = e.tenant_id and s.supersedes = e.id) order by e.id`, r.tenant, eventID, edgeType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pack.Claim
+	for rows.Next() {
+		var c pack.Claim
+		var evidence string
+		if err := rows.Scan(&c.ID, &c.From, &c.To, &c.Type, &c.Method, &c.Confidence, &evidence); err != nil {
+			return nil, err
+		}
+		json.Unmarshal([]byte(evidence), &c.Evidence)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // NewReader returns the read-only view of a tenant's index that packs use.
 func NewReader(tx *db.Tx, tenant string) pack.Reader { return reader{tx: tx, tenant: tenant} }
 
 // EdgeID is the identity of a claim: the same two events, joined the same way
 // by the same linker version, are the same edge however often it is asserted.
 func EdgeID(tenant string, e pack.Edge, method, version string) string {
-	sum := sha256.Sum256([]byte(tenant + "\x00" + e.From + "\x00" + e.To + "\x00" + e.Type + "\x00" + method + "\x00" + version))
+	key := tenant + "\x00" + e.From + "\x00" + e.To + "\x00" + e.Type + "\x00" + method + "\x00" + version
+	if e.Variant != "" || e.Supersedes != "" {
+		// A claim re-made on new grounds is a new claim.
+		key += "\x00" + e.Variant + "\x00" + e.Supersedes
+	}
+	sum := sha256.Sum256([]byte(key))
 	return "edg_" + hex.EncodeToString(sum[:16])
 }
 
@@ -181,15 +207,29 @@ func (l *Linker) LinkTenant(ctx context.Context, tenant string) (int, error) {
 							if err != nil {
 								return err
 							}
-							res, err := tx.Exec(ctx, `insert into edges (id, tenant_id, from_event, to_event, type, method, confidence, evidence, asserted_at, asserted_by)
-								values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing`,
-								EdgeID(tenant, e, linker.Method(), linker.Version()), tenant, e.From, e.To, e.Type, linker.Method(), e.Confidence,
-								string(evidence), e.AssertedAt, p.Name()+"/"+linker.Method()+"@"+linker.Version())
+							method := linker.Method()
+							if e.Method != "" {
+								method = e.Method
+							}
+							var supersedes, reason any
+							if e.Supersedes != "" {
+								supersedes, reason = e.Supersedes, e.Reason
+							}
+							id := EdgeID(tenant, e, method, linker.Version())
+							res, err := tx.Exec(ctx, `insert into edges (id, tenant_id, from_event, to_event, type, method, confidence, evidence, asserted_at, asserted_by, supersedes, supersede_reason)
+								values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing`,
+								id, tenant, e.From, e.To, e.Type, method, e.Confidence,
+								string(evidence), e.AssertedAt, p.Name()+"/"+method+"@"+linker.Version(), supersedes, reason)
 							if err != nil {
 								return err
 							}
 							if n, _ := res.RowsAffected(); n > 0 {
 								added++
+							}
+							if e.Supersedes != "" {
+								if err := correct(ctx, tx, tenant, id, e); err != nil {
+									return err
+								}
 							}
 						}
 					}

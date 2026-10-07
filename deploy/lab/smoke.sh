@@ -135,6 +135,20 @@ covered() {
 }
 step "coverage lists the identity provider as a source that is heard from" "idp is heard from" covered
 
+# The outbox: a change committed with its record arrives as an effect.
+outbox_effect() {
+  local out change
+  out="$("$LAB_BIN/audit-sample" outbox --db "$DEMO_DB" --commit)" || { printf '%s\n' "$out"; return 1; }
+  change="$(printf '%s\n' "$out" | sed -n 's/^change_id=//p')"
+  for _ in $(seq 1 100); do
+    if lookup "class=record.effect&source=demo-ledger&limit=1000" | grep -qF "\"change_id\":\"$change\""; then echo "the committed change arrived as an effect"; return 0; fi
+    sleep 0.2
+  done
+  echo "the change $change did not arrive"
+  return 1
+}
+step "a change committed with its outbox record arrives as an effect" "arrived as an effect" outbox_effect
+
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."
   exit 1

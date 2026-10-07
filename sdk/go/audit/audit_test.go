@@ -73,6 +73,9 @@ func samples(t *testing.T) []Draft {
 			return SourceChecked(SourceCheckedParams{Core: core, Connector: "idp", Kind: "idp-audit", Position: "42", Records: 3})
 		},
 		func() (Draft, error) {
+			return RecordEffect(RecordEffectParams{Core: core, System: "salesforce", Record: "account/42", Operation: "updated", ChangeID: "chg-1", Actor: "crm-helper"})
+		},
+		func() (Draft, error) {
 			amount := 12.5
 			return SampleAction(SampleActionParams{Core: core, Operation: "transfer", Amount: &amount})
 		},

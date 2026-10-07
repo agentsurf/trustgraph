@@ -33,6 +33,7 @@ else
   # Pull connectors: the service reads two third parties' audit logs.
   "$LAB_BIN/auditd" connector add --tenant lab --name idp --kind idp-audit --url "http://$LAB_MOCK/idp/audit" >/dev/null
   "$LAB_BIN/auditd" connector add --tenant lab --name agent-registry --kind agent-registry --url "http://$LAB_MOCK/registry/audit" >/dev/null
+  "$LAB_BIN/auditd" connector add --tenant lab --name crm-vendor --kind vendor-audit --url "http://$LAB_MOCK/vendor/audit" >/dev/null
   # The coverage manifest: what the lab's sources emit and cannot see. The
   # two connectors listed themselves when they were added. The demo services
   # run only when a tester runs them, so their silence is not a finding.
@@ -44,6 +45,8 @@ else
     --cannot-see "what a tool did inside the system it called"
   declare_source --source tool-gateway --arrives sdk --intermittent --systems salesforce --emits agent.tool.result \
     --cannot-see "changes made in the system after the call returned"
+  declare_source --source demo-ledger --arrives collector --intermittent --systems demo-ledger --emits record.effect \
+    --cannot-see "anything changed outside a transaction that writes to the outbox"
   declare_source --source legacy-erp --arrives none --gap-reason no_audit_interface
   umask 077
   cat > "$COLLECTOR_ENV" <<ENV
@@ -55,6 +58,8 @@ AUDITCOL_TOKEN="$(value "$collector_out" token)"
 AUDITCOL_SIGNING_KEY_FILE="$COLLECTOR_DIR/signing.key"
 AUDITCOL_REIDENTIFY_PUBLIC_KEY="$(value "$tenant_out" reidentify_public_key)"
 AUDITCOL_LINES_GLOB="$LINES_DIR/*.log"
+AUDITCOL_OUTBOX_DB="file:$DEMO_DB?mode=rw&_pragma=busy_timeout(5000)"
+AUDITCOL_OUTBOX_INSTANCE="outbox/demo-ledger"
 ENV
   cat > "$LAB_ENV_OUT" <<ENV
 # Written by seed.sh. Load it with: source lab.env
@@ -80,6 +85,8 @@ export OPERATOR_TOKEN="$(value "$operator_out" token)"
 # The mock identity provider and agent registry, and where their records are.
 export MOCK="http://$LAB_MOCK"
 export MOCK_DIR="$MOCK_DIR"
+# The demo service's own database, with its outbox table.
+export DEMO_DB="$DEMO_DB"
 export TENANT="$(value "$tenant_out" tenant_id)"
 export OTHER_TENANT="$(value "$other_out" tenant_id)"
 export TENANT_KEY_ID="$(value "$tenant_out" key_id)"
@@ -118,8 +125,8 @@ say "collector      $TRUSTGRAPH_COLLECTOR (pid $(running_pid collector)), signin
 say "ingest         $TRUSTGRAPH_ENDPOINT"
 say "API            $API"
 say "read grants    TOKEN (auditor), TEAM_TOKEN (one service), SHORT_TOKEN (45 seconds), STAFF_TOKEN, OTHER_TOKEN (the other tenant), OPERATOR_TOKEN"
-say "coverage       a manifest of six entries: two connectors, three demo services and one declared hole"
-say "connectors     idp and agent-registry, reading the mock sources at $MOCK"
+say "coverage       a manifest of eight entries: three connectors, four demo services and one declared hole"
+say "connectors     idp, agent-registry and crm-vendor, reading the mock sources at $MOCK"
 say "tokens         in $LAB_ENV_OUT and $COLLECTOR_ENV (shown once at creation; not printed here)"
 say "public key     $TENANT_PUBLIC_KEY"
 say "next: source $LAB_ENV_OUT"

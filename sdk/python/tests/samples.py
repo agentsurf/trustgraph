@@ -47,6 +47,10 @@ def drafts() -> list[Draft]:
         classes.source_checked(
             principal=WHO, outcome="succeeded", connector="idp", kind="idp-audit", position="42", records=3,
         ),
+        classes.record_effect(
+            principal=WHO, outcome="succeeded", system="salesforce", record="account/42", operation="updated",
+            change_id="chg-1", actor="crm-helper",
+        ),
         classes.sample_action(principal=WHO, outcome="succeeded", operation="transfer", amount=12.5),
         classes.sample_view(principal=WHO, outcome="succeeded", page="/home"),
         classes.agent_identity_registered(

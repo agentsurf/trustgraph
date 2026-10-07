@@ -364,6 +364,17 @@ where e.asserted_at <= :t
 4. Calibration job: score inferred linkers against cases later proven by an exact edge.
 5. Supersession with correction findings.
 
+*(Amended at stage 8, for what was built.)*
+
+- *One linker climbs the ladder.* The effects linker tries the request id first, then a fingerprint, then actor and time, and writes the edge under the method that matched. The request id may be on another record of the same change, which is how a late vendor record settles an earlier guess.
+- *Confidence is a starting figure divided by the candidates.* Fingerprint starts at 0.95 and actor-and-time at 0.8; each is divided by the number of tool calls it could equally be. Actor-and-time looks back five minutes. These figures are a first setting, to be retuned from the calibration report.
+- *A tool call carries an optional `fingerprint`.* Its arguments are sensitive and encrypted at the collector, so their hash cannot be compared by the service. The fingerprint is a separate, non-sensitive field.
+- *Linking is the same in order and all at once.* A linker considers only events sealed no later than the one it is linking, so a rebuild gives the same edges, supersessions included.
+- *A correction is raised only when something was reported on the old edge:* a read was answered with it, or a finding was raised about it. It cites those. An edge replaced before anyone saw it is still superseded and kept, with no correction, because there is nobody to correct.
+- *Append-only is enforced by the database.* A trigger on `edges` and `aliases` refuses an update or a delete. A rebuild is the one exception: it names the tenant in `view_rebuilds` inside the transaction that empties the tenant's views.
+- *The outbox table keeps its rows.* A relayed row is marked sent, not deleted. Its sequence number is assigned inside the service's transaction, so a rollback leaves no hole. The receiver reads SQLite or PostgreSQL.
+- *The first vendor connector is generic,* like the identity provider's: a paged JSON log of changes. The lab runs it against a mock.
+
 **Done when:** a late vendor record that contradicts an inferred edge produces a superseding edge, a correction finding, and an unchanged answer for the earlier as-of time.
 
 ### M9. Retention, analytics, export
