@@ -1,0 +1,14 @@
+class: approval.granted
+version: 1
+owner: agent-platform
+description: A human approved a piece of work. The principal is the approver.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  approval_id: {type: string, required: true}
+  task:        {type: string, required: true, description: "What was approved"}
+  agent_id:    {type: string, description: "The agent approved to do it"}
+  expires_at:  {type: timestamp}
+sensitive: []

@@ -256,13 +256,15 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 
 **Human test**
 
-1. Run the demo agent: `lab/demo-agent.sh --task update-crm`. *Expect:* it prints the run id and the id of the final tool call.
-2. Ask for the chain from that tool call, as of now. *Expect:* nodes for agent identity, run, policy decision, tool call and result; every edge says `propagated-id`, confidence 1.0; each node shows its source class.
-3. Check the weakest link reported. *Expect:* 1.0, and a watermark per source.
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-5.md`.)*
+
+1. Run the demo agent: `./demo-agent.sh --task update-crm`. *Expect:* it prints the run id and the id of the tool call, and that the tool gateway saw the same chain id the runtime started.
+2. Ask for the chain from that tool call, as of now. *Expect:* nodes for agent identity, approval, run, policy decision, tool call, result and run end; every edge says `propagated-id`, confidence 1; each node shows its source class.
+3. Check the weakest link reported. *Expect:* 1, and a watermark per source.
 4. Ask for the same chain as of a time before the run. *Expect:* empty, not an error.
-5. Run the incident question on the tool result. *Expect:* the chain back to the approving human, plus a list of other chains with the same signature.
+5. Run the incident question on the tool result. *Expect:* the chain back to the approving human, plus a list of other tool calls with the same signature.
 6. Run the demo with `--deny`. *Expect:* a `policy.decision` with outcome denied, no tool result, and a chain that ends at the denial.
-7. Save the chain JSON. Rebuild edges. Ask again. *Expect:* identical.
+7. Save the chain. Rebuild the index and edges. Ask again. *Expect:* identical.
 
 ### Stage 6. Identity and pull connectors (M6)
 
@@ -445,6 +447,7 @@ deploy/lab/
   seed.sh                 tenants, credentials, read grants and the collector's key; writes lab.env
   ctl.sh                  start, stop or kill ingest or the collector
   fault-suite.sh          the stage 3 suite: a load, a fault, and the accounting check
+  demo-agent.sh           a demo agent runtime and tool gateway that produce one chain
   smoke.sh                end-to-end check, under two minutes
   collect-logs.sh         bundles state and logs for a defect report
   selftest.sh             runs all of the above twice from clean; part of `make check`

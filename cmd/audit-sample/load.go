@@ -141,7 +141,7 @@ func load(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			book.write(ledgerLine{Class: class, Seq: seq, Withheld: which})
 			return true
 		},
-		Trace: func(class string, seq int64, err error) {
+		Trace: func(class string, seq int64, _ string, err error) {
 			if class != "sample.action" && class != "sample.view" {
 				return
 			}

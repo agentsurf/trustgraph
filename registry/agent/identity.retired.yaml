@@ -1,0 +1,12 @@
+class: agent.identity.retired
+version: 1
+owner: agent-platform
+description: An agent identity was retired and may no longer act.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  agent_id: {type: string, required: true}
+  reason:   {type: string}
+sensitive: []

@@ -1,0 +1,14 @@
+class: agent.run.end
+version: 1
+owner: agent-platform
+description: An agent run finished.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  run_id:   {type: string, required: true}
+  agent_id: {type: string, required: true}
+  status:   {type: enum, values: [completed, failed, cancelled], required: true}
+  tokens:   {type: integer}
+sensitive: []

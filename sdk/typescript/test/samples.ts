@@ -43,6 +43,25 @@ export function drafts(): Draft[] {
     }),
     audit.sampleAction({ principal: WHO, outcome: "succeeded", operation: "transfer", amount: 12.5 }),
     audit.sampleView({ principal: WHO, outcome: "succeeded", page: "/home" }),
+    audit.agentIdentityRegistered({
+      principal: WHO, outcome: "succeeded", agent_id: "agent-7", owner: "alice@acme.test", credential_id: "cred-1",
+    }),
+    audit.agentIdentityRotated({
+      principal: WHO, outcome: "succeeded", agent_id: "agent-7", credential_id: "cred-2", previous_credential_id: "cred-1",
+    }),
+    audit.agentIdentityRetired({ principal: WHO, outcome: "succeeded", agent_id: "agent-7" }),
+    audit.agentRunStart({ principal: WHO, outcome: "succeeded", run_id: "run-1", agent_id: "agent-7", task: "update-crm" }),
+    audit.agentRunEnd({ principal: WHO, outcome: "succeeded", run_id: "run-1", agent_id: "agent-7", status: "completed" }),
+    audit.agentToolCall({
+      principal: WHO, outcome: "attempted", run_id: "run-1", call_id: "call-1", agent_id: "agent-7",
+      tool: "crm.update", integration: "salesforce", decision: "allowed",
+      arguments: { ref: "s3://bucket/args", hash: HASH },
+    }),
+    audit.agentToolResult({
+      principal: WHO, outcome: "succeeded", call_id: "call-1", tool: "crm.update", integration: "salesforce", status: "succeeded",
+    }),
+    audit.policyDecision({ principal: WHO, outcome: "allowed", policy: "tool-allowlist", decision: "allowed", call_id: "call-1" }),
+    audit.approvalGranted({ principal: WHO, outcome: "allowed", approval_id: "appr-1", task: "update-crm" }),
   ];
 }
 

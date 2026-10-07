@@ -27,6 +27,8 @@ const usage = `usage: audit-sample <command> [flags]
 
   emit    build events with the SDK and hand them to the local collector,
           as a service would
+  agent   run a demo agent and tool gateway: an approval, a run, tool calls
+          and their results, with the chain id carried into each call
   load    emit a steady stream through the SDK, keeping a ledger of what
           happened to each event; can lose or spoil chosen events on purpose
   account check a load's ledger against the evidence log: is every event
@@ -43,6 +45,9 @@ func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stder
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "emit" {
 		return emit(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "agent" {
+		return agentDemo(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "load" {
 		return load(ctx, args[1:], stdout, stderr)

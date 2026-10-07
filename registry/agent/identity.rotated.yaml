@@ -1,0 +1,13 @@
+class: agent.identity.rotated
+version: 1
+owner: agent-platform
+description: An agent's credential was replaced.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  agent_id:               {type: string, required: true}
+  credential_id:          {type: string, required: true, description: "The new credential"}
+  previous_credential_id: {type: string, required: true}
+sensitive: []

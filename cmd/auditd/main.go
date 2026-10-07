@@ -31,6 +31,8 @@ import (
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/ingest"
+	"github.com/agentsurf/trustgraph/internal/pack"
+	"github.com/agentsurf/trustgraph/internal/pack/agent"
 	"github.com/agentsurf/trustgraph/internal/redact"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -70,6 +72,8 @@ Run "auditd <command> -h" for a command's flags.
 `
 
 func main() {
+	// The packs compiled into this binary.
+	pack.Register(agent.Pack{})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))

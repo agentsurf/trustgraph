@@ -181,6 +181,109 @@ paths:
         "401": {$ref: "#/components/responses/Refused"}
         "403": {$ref: "#/components/responses/Refused"}
         "503": {$ref: "#/components/responses/Refused"}
+  /v1/chains:
+    get:
+      summary: The chain an event belongs to, as of a time
+      description: >
+        A chain is a query, never a stored object. It is assembled from the
+        events and edges known as of the given time, so the answer for a past
+        time does not change when later events arrive. Asked about a time
+        before the event was received, the chain is empty. A grant limited to
+        some sources or classes cannot ask for a chain.
+      parameters:
+        - name: event
+          in: query
+          required: true
+          schema: {type: string}
+          description: The id of any event in the chain.
+        - name: as_of
+          in: query
+          schema: {type: string, format: date-time}
+          description: Defaults to now.
+      responses:
+        "200":
+          description: The chain.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [as_of, start, nodes, edges]
+                properties:
+                  as_of: {type: string, format: date-time}
+                  start: {type: string}
+                  nodes: {type: array, items: {$ref: "#/components/schemas/Event"}, description: In sealed order. Each shows its source class.}
+                  edges:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, from, to, type, method, confidence, evidence, asserted_at, asserted_by]
+                      properties:
+                        id: {type: string}
+                        from: {type: string}
+                        to: {type: string}
+                        type: {type: string, enum: [authorised-by, acted-as, on-behalf-of, caused, targeted]}
+                        method: {type: string, enum: [propagated-id, native-reference, credential, fingerprint, actor-time]}
+                        confidence: {type: number}
+                        evidence: {type: object, additionalProperties: true}
+                        asserted_at: {type: string, format: date-time}
+                        asserted_by: {type: string, description: "pack/method@version"}
+                  weakest_link:
+                    type: object
+                    description: A chain is as sure as its least sure edge.
+                    properties:
+                      edge: {type: string}
+                      confidence: {type: number}
+                      method: {type: string}
+                  watermarks:
+                    type: array
+                    description: How far each source in the chain had been heard from as of then.
+                    items:
+                      type: object
+                      properties:
+                        source_id: {type: string}
+                        received_through: {type: string, format: date-time}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/questions/{name}:
+    get:
+      summary: A pack's named question, as of a time
+      description: >
+        A question ships only with a consequence attached. The agent pack's
+        first question is "incident": given an effect, the chain back to the
+        human who authorised it, and every other tool call with the same
+        signature. It takes an "event" parameter.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+        - name: as_of
+          in: query
+          schema: {type: string, format: date-time}
+      responses:
+        "200":
+          description: The answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [question, as_of, consequence, answer]
+                properties:
+                  question: {type: string}
+                  as_of: {type: string, format: date-time}
+                  consequence:
+                    type: object
+                    properties:
+                      kind: {type: string, enum: [investigation, alert, report, pack]}
+                      description: {type: string}
+                  answer: {type: object, additionalProperties: true}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "404": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
   /healthz:
     get:
       summary: Liveness

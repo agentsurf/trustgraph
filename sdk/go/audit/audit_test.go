@@ -76,6 +76,34 @@ func samples(t *testing.T) []Draft {
 		func() (Draft, error) {
 			return SampleView(SampleViewParams{Core: core, Page: "/home"})
 		},
+		func() (Draft, error) {
+			return AgentIdentityRegistered(AgentIdentityRegisteredParams{Core: core, AgentID: "agent-7", Owner: "alice@acme.test", CredentialID: "cred-1"})
+		},
+		func() (Draft, error) {
+			return AgentIdentityRotated(AgentIdentityRotatedParams{Core: core, AgentID: "agent-7", CredentialID: "cred-2", PreviousCredentialID: "cred-1"})
+		},
+		func() (Draft, error) {
+			return AgentIdentityRetired(AgentIdentityRetiredParams{Core: core, AgentID: "agent-7"})
+		},
+		func() (Draft, error) {
+			return AgentRunStart(AgentRunStartParams{Core: core, RunID: "run-1", AgentID: "agent-7", Task: str("update-crm")})
+		},
+		func() (Draft, error) {
+			return AgentRunEnd(AgentRunEndParams{Core: core, RunID: "run-1", AgentID: "agent-7", Status: "completed"})
+		},
+		func() (Draft, error) {
+			return AgentToolCall(AgentToolCallParams{Core: core, RunID: "run-1", CallID: "call-1", AgentID: "agent-7", Tool: "crm.update", Integration: "salesforce", Decision: "allowed",
+				Arguments: &PayloadRef{Ref: "s3://bucket/args", Hash: hash}})
+		},
+		func() (Draft, error) {
+			return AgentToolResult(AgentToolResultParams{Core: core, CallID: "call-1", Tool: "crm.update", Integration: "salesforce", Status: "succeeded"})
+		},
+		func() (Draft, error) {
+			return PolicyDecision(PolicyDecisionParams{Core: core, Policy: "tool-allowlist", Decision: "allowed", CallID: str("call-1")})
+		},
+		func() (Draft, error) {
+			return ApprovalGranted(ApprovalGrantedParams{Core: core, ApprovalID: "appr-1", Task: "update-crm"})
+		},
 	}
 	var out []Draft
 	for _, b := range build {

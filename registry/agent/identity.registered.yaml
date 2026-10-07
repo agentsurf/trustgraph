@@ -1,0 +1,15 @@
+class: agent.identity.registered
+version: 1
+owner: agent-platform
+description: An agent identity came into being. Every agent has a human owner.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  agent_id:      {type: string, required: true}
+  owner:         {type: string, required: true, description: "The human who answers for the agent, as the registry names them"}
+  credential_id: {type: string, required: true, description: "The credential the agent acts with"}
+  display_name:  {type: string}
+  model:         {type: string}
+sensitive: []

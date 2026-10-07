@@ -45,8 +45,11 @@ class CollectorError extends Error {
 
 function reasonFor(err: unknown): Reason {
   if (err instanceof CollectorError) {
+    // OTLP names the answers worth retrying: 429, 502, 503 and 504. Any
+    // other answer means the collector will not take this event.
     if (err.status === 503 || err.status === 429) return "spool_full";
-    if (err.status >= 400 && err.status < 500) return "collector_refused";
+    if (err.status === 502 || err.status === 504) return "collector_unavailable";
+    return "collector_refused";
   }
   return "collector_unavailable";
 }

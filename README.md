@@ -59,7 +59,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | `migrations/` | The database schema, for SQLite and PostgreSQL |
 | `cmd/` | `auditd`, `audit-verify`, `audit-sample`, `audit-lint`, `audit-gen` |
 | `collector/` | The audit collector: its components, build manifest and configurations |
-| `internal/` | Contract, registry, object store, segments, ingest, sealer, completeness, index, read grants, read API, verifier |
+| `internal/` | Contract, registry, object store, segments, ingest, sealer, completeness, index, edges and chains, packs, read grants, read API, verifier |
 | `sdk/` | Python, TypeScript and Go SDKs: class constructors and the emitter |
 | `deploy/lab/` | The lab: one binary and a few scripts |
 | `test/acceptance/` | Human test checklists, one per stage |
@@ -74,7 +74,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | 2 | Collector distribution, Python and TypeScript SDKs | Done |
 | 3 | Completeness accounting, fault suite | Done |
 | 4 | Hot index, audited reads, export | Done |
-| 5 | Agent pack, first chain | |
+| 5 | Agent pack, first chain | Done |
 | 6 | Identity, pull connectors | |
 | 7 | Coverage, time, attestation pack | |
 | 8 | Effects, inferred edges, supersession | |

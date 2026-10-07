@@ -51,6 +51,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/events", s.listEvents)
 	mux.HandleFunc("GET /v1/events/{id}", s.getEvent)
 	mux.HandleFunc("GET /v1/export", s.export)
+	mux.HandleFunc("GET /v1/chains", s.chains)
+	mux.HandleFunc("GET /v1/questions/{name}", s.question)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintln(w, "ok")
@@ -91,6 +93,21 @@ func principalOf(g access.Grant) []audit.Principal {
 // The order matters: the read is recorded before any data is looked at, and
 // a refusal is recorded too.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, q access.Query, extra ...audit.Draft) (access.Grant, access.Narrowed, bool) {
+	return s.authorizeWith(w, r, q, readOptions{}, extra...)
+}
+
+// readOptions describe a read that is more than a lookup.
+type readOptions struct {
+	// question names the question asked, and asOf its as-of time; both are
+	// written into the record of the read.
+	question string
+	asOf     string
+	// wholeTenant is set for reads that cross services, such as a chain. A
+	// grant limited to some sources or classes cannot make them.
+	wholeTenant bool
+}
+
+func (s *Server) authorizeWith(w http.ResponseWriter, r *http.Request, q access.Query, o readOptions, extra ...audit.Draft) (access.Grant, access.Narrowed, bool) {
 	token, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !isBearer || token == "" {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -114,10 +131,17 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, q access.Quer
 		asked += "?" + r.URL.RawQuery
 	}
 	record := func(outcome string, more ...audit.Draft) error {
-		d, err := audit.AuditQuery(audit.AuditQueryParams{
+		p := audit.AuditQueryParams{
 			Core:  audit.Core{Principal: principalOf(g), Outcome: outcome, Resource: "events", Authority: g.ID},
 			Query: asked, Scope: g.Scope.Map(),
-		})
+		}
+		if o.question != "" {
+			p.Question = &o.question
+		}
+		if o.asOf != "" {
+			p.AsOf = &o.asOf
+		}
+		d, err := audit.AuditQuery(p)
 		if err != nil {
 			return err
 		}
@@ -143,6 +167,9 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, q access.Quer
 		return g, access.Narrowed{}, false
 	}
 	n, err := g.Scope.Narrow(q)
+	if err == nil && o.wholeTenant && (len(g.Scope.Sources) > 0 || len(g.Scope.Classes) > 0) {
+		err = fmt.Errorf("%w: a chain crosses services, and this grant covers only some sources or classes", access.ErrScope)
+	}
 	if errors.Is(err, access.ErrScope) {
 		deny("out_of_scope", err)
 		return g, n, false

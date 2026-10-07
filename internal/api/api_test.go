@@ -613,3 +613,74 @@ func TestExportAndProofs(t *testing.T) {
 		}
 	})
 }
+
+// A chain and a question are reads like any other: under a grant, recorded
+// with their as-of time, and refused to a grant that covers only part of
+// the tenant.
+func TestChainsAndQuestions(t *testing.T) {
+	testkit.EachDB(t, func(t *testing.T, d *db.DB) {
+		h := newHarness(t, d)
+		run := testkit.NewAgentRun(t, h.env.Tenant.ID, "crm-helper", "run-api", 1, false)
+		before := contract.FormatTime(h.clock.Now())
+		h.env.Send(t, h.gw, run.All())
+		h.settle()
+		auditor := h.grant(access.New{})
+		call := testkit.ID(run.Calls[0])
+
+		code, m, body := h.get(auditor, "/v1/chains?event="+call)
+		if code != 200 || len(m["nodes"].([]any)) != 7 || len(m["edges"].([]any)) != 6 || m["start"] != call {
+			t.Fatalf("%d %s", code, body)
+		}
+		if m["weakest_link"].(map[string]any)["confidence"] != float64(1) || !contract.IsTimestamp(m["as_of"].(string)) {
+			t.Fatalf("%v", m["weakest_link"])
+		}
+		// As of before the run existed: empty, not an error.
+		code, m, _ = h.get(auditor, "/v1/chains?event="+call+"&as_of="+before)
+		if code != 200 || len(m["nodes"].([]any)) != 0 || m["as_of"] != before {
+			t.Fatalf("%d %v", code, m)
+		}
+
+		code, m, body = h.get(auditor, "/v1/questions/incident?event="+testkit.ID(run.Results[0]))
+		if code != 200 || m["question"] != "incident" || m["consequence"].(map[string]any)["kind"] != "investigation" {
+			t.Fatalf("%d %s", code, body)
+		}
+		answer := m["answer"].(map[string]any)
+		if len(answer["authorising_humans"].([]any)) != 1 || len(answer["path_to_authority"].([]any)) != 4 {
+			t.Fatalf("%v", answer)
+		}
+
+		for target, want := range map[string]int{
+			"/v1/chains": 400, "/v1/chains?event=" + call + "&as_of=yesterday": 400, "/v1/chains?event=" + call + "&depth=3": 400,
+			"/v1/questions/nonsense?event=" + call: 404, "/v1/questions/incident": 400,
+		} {
+			if code, _, body := h.get(auditor, target); code != want {
+				t.Errorf("%s: %d, want %d: %s", target, code, want, body)
+			}
+		}
+		// A grant for one service cannot follow a chain across services.
+		team := h.grant(access.New{Grantee: "service:crm-team", Scope: access.Scope{Sources: []string{"agent-runtime"}}})
+		for _, target := range []string{"/v1/chains?event=" + call, "/v1/questions/incident?event=" + call} {
+			if code, m, _ := h.get(team, target); code != 403 || m["reason"] != "out_of_scope" {
+				t.Errorf("%s: %d %v", target, code, m)
+			}
+		}
+		if code, _, _ := h.get("", "/v1/chains?event="+call); code != 401 {
+			t.Fatalf("no grant: %d", code)
+		}
+
+		// Each was recorded, with the question and the as-of time.
+		var sawChain, sawQuestion bool
+		for _, ev := range h.recorded("audit.query") {
+			ext := ev[contract.FieldExtension].(map[string]any)
+			if ext["query"] == "/v1/chains?event="+call+"&as_of="+before && ext["as_of"] == before {
+				sawChain = true
+			}
+			if ext["question"] == "incident" && ext["as_of"] != nil && ev[contract.FieldOutcome] == "allowed" {
+				sawQuestion = true
+			}
+		}
+		if !sawChain || !sawQuestion {
+			t.Fatalf("chain recorded %v, question recorded %v", sawChain, sawQuestion)
+		}
+	})
+}

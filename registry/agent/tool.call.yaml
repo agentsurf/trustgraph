@@ -1,0 +1,17 @@
+class: agent.tool.call
+version: 1
+owner: agent-platform
+description: An agent called a tool under a borrowed authority. Recorded before the call is made.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  run_id:      {type: string, required: true}
+  call_id:     {type: string, required: true, description: "The request id passed into the integration call"}
+  agent_id:    {type: string, required: true}
+  tool:        {type: string, required: true}
+  integration: {type: string, required: true}
+  decision:    {type: enum, values: [allowed, denied], required: true}
+  arguments:   {type: payload_ref}
+sensitive: [arguments]

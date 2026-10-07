@@ -39,10 +39,10 @@ type Config struct {
 	// HTTPClient is used to reach the collector. Default: a new client.
 	HTTPClient *http.Client
 	// Trace, when set, is called once for every event the emitter stamps,
-	// with what became of it: nil when the collector took it, otherwise the
-	// reason it was not handed off. It is for diagnostics and test ledgers,
-	// and must not block.
-	Trace func(class string, seq int64, err error)
+	// with its id and what became of it: nil when the collector took it,
+	// otherwise the reason it was not handed off. It is for diagnostics and
+	// test ledgers, and must not block.
+	Trace func(class string, seq int64, id string, err error)
 	// FaultWithhold is for testing completeness accounting. When it returns
 	// true for an event, the event takes its sequence number and is then
 	// silently not sent and not reported: a loss.
@@ -71,12 +71,15 @@ func (e *collectorError) Error() string { return e.msg }
 func reasonFor(err error) string {
 	var ce *collectorError
 	if errors.As(err, &ce) {
-		if ce.status == http.StatusServiceUnavailable || ce.status == http.StatusTooManyRequests {
+		// OTLP names the answers worth retrying: 429, 502, 503 and 504. Any
+		// other answer means the collector will not take this event.
+		switch ce.status {
+		case http.StatusServiceUnavailable, http.StatusTooManyRequests:
 			return reasonSpoolFull
+		case http.StatusBadGateway, http.StatusGatewayTimeout:
+			return reasonUnavailable
 		}
-		if ce.status >= 400 && ce.status < 500 {
-			return reasonRefused
-		}
+		return reasonRefused
 	}
 	return reasonUnavailable
 }
@@ -221,7 +224,8 @@ func (e *Emitter) trace(ev map[string]any, err error) {
 	if e.cfg.Trace != nil {
 		class, _ := ev["class"].(string)
 		seq, _ := ev["emitter_seq"].(int64)
-		e.cfg.Trace(class, seq, err)
+		id, _ := ev["id"].(string)
+		e.cfg.Trace(class, seq, id, err)
 	}
 }
 

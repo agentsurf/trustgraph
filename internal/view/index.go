@@ -15,6 +15,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
 	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/pack"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/segment"
 )
@@ -36,8 +37,13 @@ func (ix *Indexer) Run(ctx context.Context, interval time.Duration) error {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	failing := false
+	linker := &Linker{DB: ix.DB, Log: ix.Log}
 	for {
 		err := ix.Pass(ctx)
+		if err == nil {
+			// Edges are asserted over what has just been indexed.
+			err = linker.Pass(ctx)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -179,6 +185,16 @@ func insertEvent(ctx context.Context, tx *db.Tx, tenant string, ev map[string]an
 	if err != nil {
 		return err
 	}
+	// The identifiers each pack says this event shares with others.
+	pe := pack.Event{ID: id, Class: str(contract.FieldClass), IngestSeq: ingestSeq, Receipt: receipt, Body: ev}
+	for _, p := range pack.All() {
+		for _, k := range p.Keys(pe) {
+			if _, err := tx.Exec(ctx, `insert into event_keys (tenant_id, event_id, name, value) values (?, ?, ?, ?)
+				on conflict (tenant_id, event_id, name) do nothing`, tenant, id, k.Name, k.Value); err != nil {
+				return err
+			}
+		}
+	}
 	principals, _ := ev[contract.FieldPrincipal].([]any)
 	for pos, p := range principals {
 		m, _ := p.(map[string]any)
@@ -193,24 +209,33 @@ func insertEvent(ctx context.Context, tx *db.Tx, tenant string, ev map[string]an
 	return nil
 }
 
-// Rebuild empties a tenant's index and fills it again from the evidence log.
+// Rebuild empties a tenant's index and edges and fills them again from the
+// evidence log.
 func (ix *Indexer) Rebuild(ctx context.Context, tenant string) (int, error) {
 	err := ix.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
 		for _, q := range []string{
+			`delete from edges where tenant_id = ?`,
+			`delete from event_keys where tenant_id = ?`,
 			`delete from event_principals where tenant_id = ?`,
 			`delete from events_idx where tenant_id = ?`,
+			`delete from cursors where tenant_id = ?`,
 		} {
 			if _, err := tx.Exec(ctx, q, tenant); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `delete from cursors where view = ? and tenant_id = ?`, IndexView, tenant)
-		return err
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	return ix.IndexTenant(ctx, tenant)
+	n, err := ix.IndexTenant(ctx, tenant)
+	if err != nil {
+		return n, err
+	}
+	// Edges are derived from the index, so they are rebuilt with it.
+	_, err = (&Linker{DB: ix.DB, Log: ix.Log}).LinkTenant(ctx, tenant)
+	return n, err
 }
 
 // Watermark returns the last checkpoint the tenant's index has taken in.

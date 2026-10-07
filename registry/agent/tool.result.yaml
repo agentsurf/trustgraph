@@ -1,0 +1,15 @@
+class: agent.tool.result
+version: 1
+owner: agent-platform
+description: What came back from a tool call, as the tool gateway saw it.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  call_id:     {type: string, required: true, description: "The request id the gateway received"}
+  tool:        {type: string, required: true}
+  integration: {type: string, required: true}
+  status:      {type: enum, values: [succeeded, failed], required: true}
+  result:      {type: payload_ref}
+sensitive: [result]

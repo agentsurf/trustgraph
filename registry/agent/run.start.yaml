@@ -1,0 +1,16 @@
+class: agent.run.start
+version: 1
+owner: agent-platform
+description: An agent began a run. One run is one node in the chain, however many steps it takes.
+retention_class: control
+fail_closed: false
+sampling: none
+ocsf: null
+extension:
+  run_id:        {type: string, required: true}
+  agent_id:      {type: string, required: true}
+  task:          {type: string, description: "What the run was asked to do"}
+  credential_id: {type: string, description: "The credential the agent acted with"}
+  approval_id:   {type: string, description: "The approval the run relies on"}
+  model:         {type: string}
+sensitive: []

@@ -48,10 +48,13 @@ class _CollectorError(RuntimeError):
 
 def _reason_for(exc: BaseException) -> str:
     if isinstance(exc, _CollectorError):
+        # OTLP names the answers worth retrying: 429, 502, 503 and 504. Any
+        # other answer means the collector will not take this event.
         if exc.status in (503, 429):
             return _SPOOL_FULL
-        if 400 <= exc.status < 500:
-            return _REFUSED
+        if exc.status in (502, 504):
+            return _UNAVAILABLE
+        return _REFUSED
     return _UNAVAILABLE
 
 

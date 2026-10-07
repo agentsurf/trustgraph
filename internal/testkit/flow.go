@@ -15,6 +15,8 @@ import (
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/objstore"
+	"github.com/agentsurf/trustgraph/internal/pack"
+	"github.com/agentsurf/trustgraph/internal/pack/agent"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/verify"
 	"github.com/agentsurf/trustgraph/internal/view"
@@ -150,13 +152,21 @@ func (f *FailingStore) Put(ctx context.Context, key string, data []byte) error {
 	return f.Store.Put(ctx, key, data)
 }
 
-// Index brings the tenant's hot index up to the latest checkpoint.
+// Index brings the tenant's hot index and edges up to the latest checkpoint.
 func (e *Env) Index(t testing.TB) {
 	t.Helper()
 	ix := &view.Indexer{Evidence: e.Evidence, DB: e.DB, Log: Log()}
 	if _, err := ix.IndexTenant(context.Background(), e.Tenant.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := (&view.Linker{DB: e.DB, Log: Log()}).LinkTenant(context.Background(), e.Tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func init() {
+	// Tests run with the same packs the service is built with.
+	pack.Register(agent.Pack{})
 }
 
 // Indexer returns an indexer over the environment.

@@ -438,6 +438,8 @@ func TestCommandErrors(t *testing.T) {
 		{"audit-sample", []string{"load", "--withhold", "5-1"}, 2, "not a sequence range"},
 		{"audit-sample", []string{"load", "--refuse", "1-2"}, 2, "needs TRUSTGRAPH_ENDPOINT and TRUSTGRAPH_TOKEN"},
 		{"audit-sample", []string{"account"}, 2, "needs --ledger"},
+		{"audit-sample", []string{"agent", "--tools", "0"}, 2, "at least 1"},
+		{"audit-sample", []string{"agent"}, 2, "Tenant must be the tenant id"},
 		{"audit-sample", []string{"account", "--ledger", "/no/such/ledger"}, 2, "no such file"},
 		{"audit-sample", []string{"send", "--direct"}, 2, "--token and --tenant are required"},
 		{"audit-sample", []string{"send", "--direct", "--token", "t", "--tenant", "x", "--count", "0"}, 2, "at least 1"},

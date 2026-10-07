@@ -83,6 +83,24 @@ step "a lookup through the read API is served" '"class":"sample.action"' indexed
 step "the lookup is itself in the tenant's log" "the read was recorded" recorded
 step "a read with no grant is refused" '"reason":"no_grant"' curl --silent --max-time 5 "$API/v1/events"
 
+# The agent pack: a demo run becomes one chain, joined by propagated ids.
+agent_chain() {
+  local out call
+  out="$("$LAB_BIN/audit-sample" agent)" || { printf '%s\n' "$out"; return 1; }
+  call="$(printf '%s\n' "$out" | sed -n 's/^tool_call_event=//p')"
+  for _ in $(seq 1 100); do
+    out="$(curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/chains?event=$call")"
+    if [ "$(printf '%s' "$out" | grep -o '"asserted_by"' | wc -l | tr -d ' ')" = 6 ]; then
+      echo "chain complete: 6 links"
+      return 0
+    fi
+    sleep 0.2
+  done
+  printf '%s\n' "$out"
+  return 1
+}
+step "a demo agent run assembles into one chain" "chain complete: 6 links" agent_chain
+
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."
   exit 1

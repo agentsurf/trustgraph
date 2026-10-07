@@ -1,0 +1,15 @@
+class: policy.decision
+version: 1
+owner: agent-platform
+description: A policy allowed or denied an action before it was taken.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  policy:   {type: string, required: true}
+  decision: {type: enum, values: [allowed, denied], required: true}
+  run_id:   {type: string}
+  call_id:  {type: string, description: "The tool call the decision was about"}
+  reason:   {type: string}
+sensitive: []
