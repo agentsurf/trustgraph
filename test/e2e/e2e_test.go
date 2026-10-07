@@ -403,6 +403,15 @@ func TestCommandErrors(t *testing.T) {
 		{"audit-sample", []string{"emit"}, 2, "Tenant must be the tenant id"},
 		{"audit-sample", []string{"lines"}, 2, "lines needs --tenant"},
 		{"auditd", []string{"keygen"}, 2, "needs --out"},
+		{"auditd", []string{"completeness"}, 2, "needs --tenant"},
+		{"auditd", []string{"completeness", "--tenant", "nobody"}, 1, "not found"},
+		{"auditd", []string{"findings"}, 2, "needs --tenant"},
+		{"auditd", []string{"findings", "--tenant", "nobody"}, 1, "not found"},
+		{"audit-sample", []string{"load", "--count", "0"}, 2, "at least 1"},
+		{"audit-sample", []string{"load", "--withhold", "5-1"}, 2, "not a sequence range"},
+		{"audit-sample", []string{"load", "--refuse", "1-2"}, 2, "needs TRUSTGRAPH_ENDPOINT and TRUSTGRAPH_TOKEN"},
+		{"audit-sample", []string{"account"}, 2, "needs --ledger"},
+		{"audit-sample", []string{"account", "--ledger", "/no/such/ledger"}, 2, "no such file"},
 		{"audit-sample", []string{"send", "--direct"}, 2, "--token and --tenant are required"},
 		{"audit-sample", []string{"send", "--direct", "--token", "t", "--tenant", "x", "--count", "0"}, 2, "at least 1"},
 		{"audit-sample", []string{"send", "--direct", "--token", "t", "--tenant", "x", "--endpoint", "http://127.0.0.1:1"}, 1, "ingest is not reachable"},
@@ -429,6 +438,12 @@ func TestCommandErrors(t *testing.T) {
 		t.Fatalf("duplicate tenant: %d %s", code, errOut)
 	}
 	contains(t, l.ok("auditd", "emitter", "revoke", "--id", l.vars["emitter_id"]), "revoked")
+	// Reports on a tenant with nothing yet are empty, not errors, in both forms.
+	contains(t, l.ok("auditd", "completeness", "--tenant", "acme"), "0 emitters", "every sequence is complete")
+	contains(t, l.ok("auditd", "findings", "--tenant", "acme"), "0 open findings")
+	if out := strings.TrimSpace(l.ok("auditd", "findings", "--tenant", "acme", "--json")); out != "[]" {
+		t.Fatalf("findings as JSON: %s", out)
+	}
 	if code, _, errOut := l.run("auditd", "emitter", "create", "--tenant", "acme", "--name", "y", "--public-key", "abcd"); code != 1 || !strings.Contains(errOut, "Ed25519 public key in hex") {
 		t.Fatalf("a bad signing key was enrolled: %d %s", code, errOut)
 	}

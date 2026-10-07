@@ -33,6 +33,8 @@ if [ -f "$LAB_ENV_OUT" ]; then
   # shellcheck disable=SC1090
   . "$LAB_ENV_OUT"
   "$LAB_BIN/audit-verify" > "$out/verify.txt" 2>&1 || true
+  "$LAB_BIN/auditd" completeness --tenant "$TENANT" > "$out/completeness.txt" 2>&1 || true
+  "$LAB_BIN/auditd" findings --tenant "$TENANT" --all > "$out/findings.txt" 2>&1 || true
 fi
 
 bundle="$LOG_DIR/lab-logs-$stamp.tar.gz"

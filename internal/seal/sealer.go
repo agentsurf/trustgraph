@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
@@ -34,7 +35,12 @@ type Sealer struct {
 	// FullScanEvery passes.
 	Lookback      time.Duration
 	FullScanEvery int
-	Now           func() time.Time
+	// Grace is how long a sequence hole may stay unexplained before it is a
+	// loss finding. SilentAfter is how long after its last heartbeat a
+	// running emitter is taken to be dead.
+	Grace       time.Duration
+	SilentAfter time.Duration
+	Now         func() time.Time
 
 	passes map[string]int
 	// failing remembers what is already known to be failing, so a long
@@ -146,7 +152,7 @@ func (s *Sealer) SealTenant(ctx context.Context, tenant string) (*Checkpoint, er
 	full := pass == 0 || (s.FullScanEvery > 0 && pass%s.FullScanEvery == 0)
 
 	var sealed *Checkpoint
-	err := s.DB.TenantTx(ctx, tenant, func(tx *db.Tx) error {
+	err := s.DB.TenantTx(ctx, tenant, func(tx *db.Tx) (txErr error) {
 		// A checkpoint written just before a crash is in the evidence log
 		// but not in the database. Take it in before sealing anything new.
 		if err := s.recover(ctx, tx, tenant); err != nil {
@@ -163,6 +169,14 @@ func (s *Sealer) SealTenant(ctx context.Context, tenant string) (*Checkpoint, er
 		if err != nil {
 			return err
 		}
+		// Completeness is brought up to date on every pass, sealed anything
+		// or not: a hole ages into a finding, and a silent emitter is noticed,
+		// by time passing.
+		defer func() {
+			if txErr == nil {
+				txErr = s.account(ctx, tx, tenant)
+			}
+		}()
 		if len(keys) == 0 {
 			return nil
 		}
@@ -231,6 +245,19 @@ func (s *Sealer) SealTenant(ctx context.Context, tenant string) (*Checkpoint, er
 		}
 	}
 	return sealed, nil
+}
+
+// account brings the tenant's completeness state up to date and logs what it
+// raised.
+func (s *Sealer) account(ctx context.Context, tx *db.Tx, tenant string) error {
+	res, err := completeness.Evaluate(ctx, tx, tenant, completeness.Options{Grace: s.Grace, SilentAfter: s.SilentAfter, Now: s.now()})
+	if err != nil {
+		return fmt.Errorf("completeness: %w", err)
+	}
+	for _, f := range res.Raised {
+		s.Log.Warn("finding raised", "tenant", tenant, "kind", f.Kind, "subject", f.Subject, "id", f.ID)
+	}
+	return nil
 }
 
 // putSame writes an object, and accepts that it is already there only if the
@@ -328,6 +355,7 @@ func (s *Sealer) sealSegment(ctx context.Context, tx *db.Tx, tenant, key string,
 		return nil, fmt.Errorf("%w: %v", errUnreadable, err)
 	}
 	ids := make([]string, len(lines))
+	events := make([]map[string]any, len(lines))
 	for i, line := range lines {
 		v, err := contract.ParseJSON(line)
 		if err != nil {
@@ -342,6 +370,7 @@ func (s *Sealer) sealSegment(ctx context.Context, tx *db.Tx, tenant, key string,
 			return nil, fmt.Errorf("%w: line %d belongs to tenant %q", errUnreadable, i+1, t)
 		}
 		ids[i] = id
+		events[i] = ev
 	}
 	entry := &SegmentEntry{
 		Key: key, Lines: int64(len(lines)), TreeRoot: root,
@@ -369,6 +398,12 @@ func (s *Sealer) sealSegment(ctx context.Context, tx *db.Tx, tenant, key string,
 			if added, _ := res.RowsAffected(); added == 0 && known == nil {
 				isDup[n] = true
 				entry.Duplicates = append(entry.Duplicates, n)
+			}
+		}
+		if !isDup[n] {
+			// Each event counts once towards its emitter's sequence.
+			if err := completeness.Track(ctx, tx, tenant, events[i]); err != nil {
+				return nil, err
 			}
 		}
 		if isDup[n] {

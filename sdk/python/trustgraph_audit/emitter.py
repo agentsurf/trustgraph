@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from . import classes
 from ._class_methods import ClassMethods
@@ -30,6 +30,29 @@ _ATTRIBUTES = (
     ("outcome", "audit.outcome"), ("resource", "audit.resource"), ("authority", "audit.authority"),
     ("payload_ref", "audit.payload_ref"), ("payload_hash", "audit.payload_hash"),
 )
+
+
+_SPOOL_FULL = "spool_full"  # the collector's spool, or the hand-off queue, was full
+_UNAVAILABLE = "collector_unavailable"  # the collector could not be reached
+_REFUSED = "collector_refused"  # the collector refused the event
+_FLUSH = "flush"
+
+
+class _CollectorError(RuntimeError):
+    """An answer from the collector other than success."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _reason_for(exc: BaseException) -> str:
+    if isinstance(exc, _CollectorError):
+        if exc.status in (503, 429):
+            return _SPOOL_FULL
+        if 400 <= exc.status < 500:
+            return _REFUSED
+    return _UNAVAILABLE
 
 
 class NotRecorded(Exception):
@@ -71,7 +94,13 @@ class Emitter(ClassMethods):
         self._dropped_since_heartbeat = 0
         self._dropped = 0
         self._closed = False
-        self._queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue(maxsize=queue_size)
+        # Sequence numbers issued but not handed off, by class and reason,
+        # until an audit.drop record for them is built; and the records built
+        # but not yet delivered. Every number the emitter issues is thereby
+        # either sent or reported.
+        self._not_sent: dict[tuple[str, str], list[list[int]]] = {}
+        self._unsent: list[dict[str, Any]] = []
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=queue_size)
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._hand_off, name="audit-hand-off", daemon=True)
         self._worker.start()
@@ -109,50 +138,126 @@ class Emitter(ClassMethods):
         if event is None:
             if draft.fail_closed:
                 raise NotRecorded("the emitter is closed")
-            self._drop()
+            with self._lock:
+                self._dropped += 1
+                self._dropped_since_heartbeat += 1
             return
         if draft.fail_closed:
             try:
                 self._post(event)
             except Exception as exc:
+                # The number was issued and the event is not recorded. The
+                # caller is told, and a drop record will say so too.
+                self._not_handed_off(event, _reason_for(exc), fail_open=False)
                 raise NotRecorded(str(exc)) from exc
+            self._wake()
             return
         try:
             self._queue.put_nowait(event)
         except queue.Full:
-            self._drop()
+            self._not_handed_off(event, _SPOOL_FULL, fail_open=True)
 
     def close(self, timeout: float = 5.0) -> None:
-        """Hand off what is waiting, send a final heartbeat and stop."""
+        """Hand off what is waiting, report what was not, send a final heartbeat and stop.
+
+        If the collector will not take the last records, this keeps trying
+        until ``timeout`` seconds have passed.
+        """
+        deadline = time.monotonic() + timeout
         with self._lock:
             if self._closed:
                 return
-        final = self._stamp(self._heartbeat("final"))
-        with self._lock:
             self._closed = True
         self._stop.set()
         self._queue.put(None)
         self._worker.join(timeout)
         if self._beat is not None:
             self._beat.join(timeout)
-        if final is not None:
-            # Sent last and waited for, so a clean stop is told apart from a kill.
+        # Everything not handed off is reported before the goodbye, so the
+        # final heartbeat's numbers are all accounted for. A collector that
+        # is full or restarting right now may take them in a moment.
+        while True:
+            self._flush_drops()
+            with self._lock:
+                left = len(self._unsent) + len(self._not_sent)
+            if left == 0 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if left:
+            return
+        final = self._stamp(self._heartbeat("final"), even_if_closed=True)
+        # Sent last and waited for, so a clean stop is told apart from a kill.
+        while final is not None:
             try:
                 self._post(final)
+                return
             except Exception:
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(0.2)
+
+    def _not_handed_off(self, event: dict[str, Any], reason: str, *, fail_open: bool) -> None:
+        """Note a number that was issued for an event that was not sent."""
+        cls, seq = event["class"], event["emitter_seq"]
+        with self._lock:
+            if fail_open:
+                self._dropped += 1
+                self._dropped_since_heartbeat += 1
+            if cls == "audit.drop":
+                return  # a drop record is retried, never itself reported as dropped
+            ranges = self._not_sent.setdefault((cls, reason), [])
+            if ranges and ranges[-1][1] == seq - 1:
+                ranges[-1][1] = seq
+            else:
+                ranges.append([seq, seq])
+
+    def _wake(self) -> None:
+        """Ask for pending drop records to be sent: the collector just took an event."""
+        with self._lock:
+            pending = bool(self._not_sent or self._unsent)
+        if pending:
+            try:
+                self._queue.put_nowait(_FLUSH)
+            except queue.Full:
                 pass
 
-    def _drop(self) -> None:
-        with self._lock:
-            self._dropped += 1
-            self._dropped_since_heartbeat += 1
+    def _flush_drops(self) -> None:
+        """Build a drop record for every run of numbers not yet reported, and deliver what can be.
 
-    def _stamp(self, draft: Draft) -> Optional[dict[str, Any]]:
+        A record that cannot be delivered is kept, unchanged, and sent again
+        later: the same id, so a resend is recognised.
+        """
+        with self._lock:
+            build = [(key, r) for key in sorted(self._not_sent) for r in self._not_sent[key]]
+            self._not_sent = {}
+        for (cls, reason), (first, last) in build:
+            draft = classes.audit_drop(
+                principal=[Principal("service", self.source_id)], outcome="failed",
+                emitter_instance=self.instance, dropped_class=cls,
+                first_seq=first, last_seq=last, count=last - first + 1, reason=cast(Any, reason),
+            )
+            event = self._stamp(draft, even_if_closed=True)
+            if event is not None:
+                with self._lock:
+                    self._unsent.append(event)
+        while True:
+            with self._lock:
+                if not self._unsent:
+                    return
+                event = self._unsent[0]
+            try:
+                self._post(event)
+            except Exception:
+                return  # kept for the next try
+            with self._lock:
+                self._unsent.pop(0)
+
+    def _stamp(self, draft: Draft, *, even_if_closed: bool = False) -> Optional[dict[str, Any]]:
         """Add what only the emitter knows."""
         event = draft.to_dict()
         now_ns = time.time_ns()
         with self._lock:
-            if self._closed:
+            if self._closed and not even_if_closed:
                 return None
             seq = self._seq.get(draft.event_class, 0) + 1
             self._seq[draft.event_class] = seq
@@ -175,10 +280,15 @@ class Emitter(ClassMethods):
             event = self._queue.get()
             if event is None:
                 return
+            if event == _FLUSH:
+                self._flush_drops()
+                continue
             try:
                 self._post(event)
-            except Exception:
-                self._drop()
+            except Exception as exc:
+                self._not_handed_off(event, _reason_for(exc), fail_open=True)
+            else:
+                self._flush_drops()
 
     def _heartbeats(self, interval: float) -> None:
         while not self._stop.wait(interval):
@@ -207,10 +317,10 @@ class Emitter(ClassMethods):
         try:
             with urllib.request.urlopen(request, timeout=self._timeout) as response:
                 if response.status != 200:
-                    raise RuntimeError(f"the collector answered {response.status}")
+                    raise _CollectorError(response.status, f"the collector answered {response.status}")
         except urllib.error.HTTPError as exc:
             detail = exc.read(65536).decode("utf-8", "replace").strip()
-            raise RuntimeError(f"the collector answered {exc.code}: {detail}") from exc
+            raise _CollectorError(exc.code, f"the collector answered {exc.code}: {detail}") from exc
         except (urllib.error.URLError, OSError) as exc:
             raise RuntimeError(f"the collector at {self._endpoint} is not reachable: {exc}") from exc
 

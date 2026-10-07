@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,9 +19,11 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/agentsurf/trustgraph/internal/app"
+	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/contract"
 	"github.com/agentsurf/trustgraph/internal/control"
 	"github.com/agentsurf/trustgraph/internal/db"
@@ -35,6 +38,10 @@ Run the service
   all              every role in one process (the default for testing)
   ingest           accept events and write them to the evidence log
   sealer           seal accepted segments into signed checkpoints
+
+Reports
+  completeness     --tenant <id or name> [--json]   what arrived, and what is missing
+  findings         --tenant <id or name> [--all] [--json]
 
 Control plane
   tenant create    --name <name>
@@ -69,6 +76,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = emitterCreate(ctx, args[2:], stdout, stderr)
 	case cmd == "emitter" && len(args) > 1 && args[1] == "revoke":
 		err = emitterRevoke(ctx, args[2:], stdout, stderr)
+	case cmd == "completeness":
+		err = completenessReport(ctx, args[1:], stdout, stderr)
+	case cmd == "findings":
+		err = findingsReport(ctx, args[1:], stdout, stderr)
 	case cmd == "keygen":
 		err = keygen(args[1:], stdout, stderr)
 	case cmd == "-h" || cmd == "--help" || cmd == "help":
@@ -125,6 +136,8 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	settle := fs.Duration("settle", envDuration("TRUSTGRAPH_SETTLE", 5*time.Second), "how old a segment must be before it is sealed [TRUSTGRAPH_SETTLE]")
 	interval := fs.Duration("seal-interval", envDuration("TRUSTGRAPH_SEAL_INTERVAL", 2*time.Second), "how often the sealer looks for segments [TRUSTGRAPH_SEAL_INTERVAL]")
 	lookback := fs.Duration("lookback", 2*time.Hour, "how far back each sealing pass lists; a full scan runs every 300 passes")
+	grace := fs.Duration("grace", envDuration("TRUSTGRAPH_GRACE", 5*time.Minute), "how long a sequence hole may stay unexplained before it is a loss finding [TRUSTGRAPH_GRACE]")
+	silentAfter := fs.Duration("silent-after", envDuration("TRUSTGRAPH_SILENT_AFTER", 2*time.Minute), "how long after its last heartbeat a running emitter is taken to be dead [TRUSTGRAPH_SILENT_AFTER]")
 	if err := parse(fs, args, &cfg); err != nil {
 		return err
 	}
@@ -206,6 +219,7 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		s := &seal.Sealer{
 			Evidence: evidence, Anchor: anchor, DB: database, Signer: signer, Log: log,
 			Settle: *settle, Lookback: *lookback, FullScanEvery: 300,
+			Grace: *grace, SilentAfter: *silentAfter,
 		}
 		log.Info("sealer is running", "settle", settle.String(), "interval", interval.String(), "anchor", anchor.Describe())
 		wg.Add(1)
@@ -403,6 +417,150 @@ func emitterCreate(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	fmt.Fprintf(stdout, "emitter_id=%s\ntenant_id=%s\ntoken=%s\n", e.ID, e.Tenant, token)
 	fmt.Fprintln(stderr, "The token is shown once and cannot be recovered.")
+	return nil
+}
+
+// completenessReport prints, for each emitter and class, what arrived, what a
+// record accounts for, and what is missing. It changes nothing.
+func completenessReport(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("completeness", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+	silentAfter := fs.Duration("silent-after", envDuration("TRUSTGRAPH_SILENT_AFTER", 2*time.Minute), "how long after its last heartbeat a running emitter is shown as silent [TRUSTGRAPH_SILENT_AFTER]")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"completeness needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	var res *completeness.Result
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		res, err = completeness.Evaluate(ctx, tx, t.ID, completeness.Options{SilentAfter: *silentAfter, Now: time.Now(), ReadOnly: true})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res.Emitters)
+	}
+	var seen, refused, dropped, missing int64
+	for _, e := range res.Emitters {
+		fmt.Fprintf(stdout, "emitter %s  (source %s)  state %s", e.Instance, e.SourceID, e.State)
+		if e.LastHeartbeat != "" {
+			fmt.Fprintf(stdout, "  last heartbeat %s", e.LastHeartbeat)
+		}
+		fmt.Fprintln(stdout)
+		w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "  class\tseen\tissued\trefused\tdropped\tmissing\tcomplete through")
+		for _, c := range e.Classes {
+			fmt.Fprintf(w, "  %s\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Class, c.Seen, c.Expected, c.Refused, c.Dropped, c.Missing(), c.ContiguousThrough)
+			seen, refused, dropped, missing = seen+c.Seen, refused+c.Refused, dropped+c.Dropped, missing+c.Missing()
+		}
+		w.Flush()
+		for _, c := range e.Classes {
+			for _, x := range c.Explained {
+				fmt.Fprintf(stdout, "    %s %s %s: %s\n", c.Class, span(x.Range), x.Reason, x.Detail)
+			}
+			for _, h := range c.Holes {
+				fmt.Fprintf(stdout, "    %s %s MISSING, nothing accounts for it; noticed %s", c.Class, span(h.Range), h.NoticedAt)
+				if h.FindingID != "" {
+					fmt.Fprintf(stdout, "; finding %s", h.FindingID)
+				}
+				fmt.Fprintln(stdout)
+			}
+		}
+	}
+	fmt.Fprintf(stdout, "\n%d emitters: %d events seen, %d refused, %d dropped, %d missing\n", len(res.Emitters), seen, refused, dropped, missing)
+	if missing == 0 {
+		fmt.Fprintln(stdout, "every sequence is complete: each number issued was seen, refused or reported dropped")
+	} else {
+		fmt.Fprintf(stdout, "%d sequence numbers are unaccounted for\n", missing)
+	}
+	return nil
+}
+
+func span(r completeness.Range) string {
+	if r.First == r.Last {
+		return fmt.Sprintf("%d", r.First)
+	}
+	return fmt.Sprintf("%d-%d (%d)", r.First, r.Last, r.Count())
+}
+
+// findingsReport prints what the service raised unprompted.
+func findingsReport(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("findings", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	all := fs.Bool("all", false, "include resolved findings")
+	asJSON := fs.Bool("json", false, "print the findings as JSON")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"findings needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	var list []completeness.Finding
+	err = database.TenantTx(ctx, t.ID, func(tx *db.Tx) (err error) {
+		list, err = completeness.Findings(ctx, tx, t.ID, !*all)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if list == nil {
+			list = []completeness.Finding{}
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(list)
+	}
+	for _, f := range list {
+		state := "open"
+		if f.ResolvedAt != "" {
+			state = "resolved " + f.ResolvedAt + ": " + f.Resolution
+		}
+		switch f.Kind {
+		case completeness.KindLoss:
+			fmt.Fprintf(stdout, "%s  loss  %v events of %v from %v, sequence %v to %v, never arrived and nothing accounts for them  [%s]\n",
+				f.ID, f.Body["count"], f.Body["class"], f.Body["emitter_instance"], f.Body["first_seq"], f.Body["last_seq"], state)
+		case completeness.KindSilent:
+			fmt.Fprintf(stdout, "%s  silent_emitter  %v stopped reporting with no final heartbeat; last heard %v  [%s]\n",
+				f.ID, f.Body["emitter_instance"], f.Body["last_heartbeat"], state)
+		default:
+			fmt.Fprintf(stdout, "%s  %s  %s  [%s]\n", f.ID, f.Kind, f.Subject, state)
+		}
+		if f.Corrects != "" {
+			fmt.Fprintf(stdout, "    corrects %s\n", f.Corrects)
+		}
+	}
+	what := "open findings"
+	if *all {
+		what = "findings"
+	}
+	fmt.Fprintf(stdout, "%d %s\n", len(list), what)
 	return nil
 }
 

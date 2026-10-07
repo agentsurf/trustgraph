@@ -27,6 +27,10 @@ const usage = `usage: audit-sample <command> [flags]
 
   emit    build events with the SDK and hand them to the local collector,
           as a service would
+  load    emit a steady stream through the SDK, keeping a ledger of what
+          happened to each event; can lose or spoil chosen events on purpose
+  account check a load's ledger against the evidence log: is every event
+          the emitter issued sealed, refused or reported dropped?
   lines   print events as lines of JSON, for a service that writes its audit
           events to a file the collector reads
   send    post events straight to the ingest gateway (needs --direct)
@@ -39,6 +43,12 @@ func main() { os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stder
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "emit" {
 		return emit(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "load" {
+		return load(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "account" {
+		return account(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "lines" {
 		return lines(args[1:], stdout, stderr)

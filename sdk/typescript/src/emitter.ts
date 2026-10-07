@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 
 import { ClassMethods } from "./class-methods.gen.ts";
-import { emitterHeartbeat } from "./classes.gen.ts";
+import { auditDrop, emitterHeartbeat } from "./classes.gen.ts";
 import { Draft } from "./core.ts";
 import { currentCorrelation, newUuidV7 } from "./correlation.ts";
 
@@ -31,6 +31,26 @@ export interface EmitterOptions {
 
 type Stamped = Record<string, unknown> & { _time_unix_nano: bigint };
 
+/** Reasons an event was not handed off, as audit.drop records them. */
+type Reason = "spool_full" | "collector_unavailable" | "collector_refused";
+
+/** An answer from the collector other than success. */
+class CollectorError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function reasonFor(err: unknown): Reason {
+  if (err instanceof CollectorError) {
+    if (err.status === 503 || err.status === 429) return "spool_full";
+    if (err.status >= 400 && err.status < 500) return "collector_refused";
+  }
+  return "collector_unavailable";
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ATTRIBUTES: readonly (readonly [string, string])[] = [
   ["id", "audit.id"], ["class_version", "audit.class_version"], ["tenant", "audit.tenant"],
@@ -55,6 +75,13 @@ export class Emitter extends ClassMethods {
   #droppedSinceHeartbeat = 0;
   #closed = false;
   #timer: NodeJS.Timeout | undefined;
+  // Sequence numbers issued but not handed off, by class and reason, until
+  // an audit.drop record for them is built; and the records built but not
+  // yet delivered. Every number the emitter issues is thereby either sent or
+  // reported.
+  readonly #notSent = new Map<string, [number, number][]>();
+  readonly #unsent: Stamped[] = [];
+  #flushing: Promise<void> | undefined;
 
   constructor(options: EmitterOptions) {
     super();
@@ -98,46 +125,129 @@ export class Emitter extends ClassMethods {
     const event = this.#stamp(draft);
     if (event === undefined) {
       if (draft.failClosed) throw new NotRecorded("the emitter is closed");
-      this.#drop();
+      this.#dropped += 1;
+      this.#droppedSinceHeartbeat += 1;
       return;
     }
     if (draft.failClosed) {
       try {
         await this.#post(event);
       } catch (err) {
+        // The number was issued and the event is not recorded. The caller
+        // is told, and a drop record will say so too.
+        this.#notHandedOff(event, reasonFor(err), false);
         throw new NotRecorded(err instanceof Error ? err.message : String(err));
       }
+      this.#wake();
       return;
     }
     if (this.#queue.length >= this.#queueSize) {
-      this.#drop();
+      this.#notHandedOff(event, "spool_full", true);
       return;
     }
     this.#queue.push(event);
     this.#draining ??= this.#handOff();
   }
 
-  /** Hand off what is waiting, send a final heartbeat and stop. */
-  async close(): Promise<void> {
+  /**
+   * Hand off what is waiting, report what was not, send a final heartbeat
+   * and stop. If the collector will not take the last records, this keeps
+   * trying for `timeoutMs`.
+   */
+  async close(timeoutMs = 5000): Promise<void> {
     if (this.#closed) return;
+    const deadline = Date.now() + timeoutMs;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
     if (this.#timer !== undefined) clearInterval(this.#timer);
-    const final = this.#stamp(this.#heartbeat("final"));
     this.#closed = true;
     await this.#draining;
-    if (final !== undefined) {
-      // Sent last and waited for, so a clean stop is told apart from a kill.
-      await this.#post(final).catch(() => undefined);
+    // Everything not handed off is reported before the goodbye, so the
+    // final heartbeat's numbers are all accounted for. A collector that is
+    // full or restarting right now may take them in a moment.
+    await this.#flushing;
+    for (;;) {
+      await this.#flushDrops();
+      if (this.#unsent.length + this.#notSent.size === 0) break;
+      if (Date.now() >= deadline) return;
+      await pause();
+    }
+    const final = this.#stamp(this.#heartbeat("final"), true);
+    // Sent last and waited for, so a clean stop is told apart from a kill.
+    while (final !== undefined) {
+      try {
+        await this.#post(final);
+        return;
+      } catch {
+        if (Date.now() >= deadline) return;
+        await pause();
+      }
     }
   }
 
-  #drop(): void {
-    this.#dropped += 1;
-    this.#droppedSinceHeartbeat += 1;
+  /** Note a number that was issued for an event that was not sent. */
+  #notHandedOff(event: Stamped, reason: Reason, failOpen: boolean): void {
+    if (failOpen) {
+      this.#dropped += 1;
+      this.#droppedSinceHeartbeat += 1;
+    }
+    const eventClass = event["class"] as string;
+    // A drop record is retried, never itself reported as dropped.
+    if (eventClass === "audit.drop") return;
+    const seq = event["emitter_seq"] as number;
+    const key = `${eventClass}\u0000${reason}`;
+    const ranges = this.#notSent.get(key) ?? [];
+    const last = ranges.at(-1);
+    if (last !== undefined && last[1] === seq - 1) last[1] = seq;
+    else ranges.push([seq, seq]);
+    this.#notSent.set(key, ranges);
+  }
+
+  /** Ask for pending drop records to be sent: the collector just took an event. */
+  #wake(): void {
+    if (this.#notSent.size === 0 && this.#unsent.length === 0) return;
+    this.#flushing ??= this.#flushDrops().finally(() => {
+      this.#flushing = undefined;
+    });
+  }
+
+  /**
+   * Build a drop record for every run of numbers not yet reported, and
+   * deliver what can be. A record that cannot be delivered is kept,
+   * unchanged, and sent again later: the same id, so a resend is recognised.
+   */
+  async #flushDrops(): Promise<void> {
+    const keys = [...this.#notSent.keys()].sort();
+    for (const key of keys) {
+      const [eventClass, reason] = key.split("\u0000") as [string, Reason];
+      for (const [first, last] of this.#notSent.get(key)!) {
+        const draft = auditDrop({
+          principal: [{ kind: "service", id: this.sourceId }],
+          outcome: "failed",
+          emitter_instance: this.instance,
+          dropped_class: eventClass,
+          first_seq: first,
+          last_seq: last,
+          count: last - first + 1,
+          reason,
+        });
+        const event = this.#stamp(draft, true);
+        if (event !== undefined) this.#unsent.push(event);
+      }
+    }
+    this.#notSent.clear();
+    while (this.#unsent.length > 0) {
+      try {
+        await this.#post(this.#unsent[0]!);
+      } catch {
+        return; // kept for the next try
+      }
+      this.#unsent.shift();
+    }
   }
 
   /** Add what only the emitter knows. */
-  #stamp(draft: Draft): Stamped | undefined {
-    if (this.#closed) return undefined;
+  #stamp(draft: Draft, evenIfClosed = false): Stamped | undefined {
+    if (this.#closed && !evenIfClosed) return undefined;
     const seq = (this.#seq.get(draft.eventClass) ?? 0) + 1;
     this.#seq.set(draft.eventClass, seq);
     const nowMs = Date.now();
@@ -160,8 +270,9 @@ export class Emitter extends ClassMethods {
     for (let event = this.#queue.shift(); event !== undefined; event = this.#queue.shift()) {
       try {
         await this.#post(event);
-      } catch {
-        this.#drop();
+        this.#wake();
+      } catch (err) {
+        this.#notHandedOff(event, reasonFor(err), true);
       }
     }
     this.#draining = undefined;
@@ -196,7 +307,7 @@ export class Emitter extends ClassMethods {
     }
     if (response.status !== 200) {
       const detail = (await response.text().catch(() => "")).trim();
-      throw new Error(`the collector answered ${response.status}: ${detail}`);
+      throw new CollectorError(response.status, `the collector answered ${response.status}: ${detail}`);
     }
     await response.arrayBuffer();
   }

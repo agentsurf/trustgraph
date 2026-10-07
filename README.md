@@ -72,7 +72,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | 0 | Frozen contracts, registry, lint and code generation | Done |
 | 1 | Ingest, evidence log, sealer, verifier | Done |
 | 2 | Collector distribution, Python and TypeScript SDKs | Done |
-| 3 | Completeness accounting, fault suite | |
+| 3 | Completeness accounting, fault suite | Done |
 | 4 | Hot index, audited reads, export | |
 | 5 | Agent pack, first chain | |
 | 6 | Identity, pull connectors | |

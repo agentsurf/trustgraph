@@ -38,6 +38,8 @@ ENV
 export TRUSTGRAPH_DATA_DIR="$DATA_DIR"
 export TRUSTGRAPH_COLLECTOR="$TRUSTGRAPH_COLLECTOR"
 export TRUSTGRAPH_ENDPOINT="$TRUSTGRAPH_ENDPOINT"
+# So that reports use the same silence window as the service.
+export TRUSTGRAPH_SILENT_AFTER="$LAB_SILENT_AFTER"
 export TRUSTGRAPH_TENANT="$(value "$tenant_out" tenant_id)"
 export TRUSTGRAPH_TOKEN="$(value "$direct_out" token)"
 export TENANT="$(value "$tenant_out" tenant_id)"

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -118,7 +119,15 @@ func (c *collectorLab) stored() []map[string]any {
 	c.t.Helper()
 	var out []map[string]any
 	for _, f := range c.files(filepath.Join("evidence", "t", c.vars["tenant_id"], "seg")) {
+		// A file still being written has a temporary name and may be gone
+		// by the time it is read.
+		if strings.HasPrefix(filepath.Base(f), ".put-") {
+			continue
+		}
 		data, err := os.ReadFile(f)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			c.t.Fatal(err)
 		}
@@ -209,6 +218,26 @@ func TestFailClosedSurvivesKillingTheCollector(t *testing.T) {
 	if got := c.distinct("sample.action", isMid); got < acknowledged || got > acknowledged+1 {
 		t.Fatalf("%d acknowledged, %d in the evidence log", acknowledged, got)
 	}
+	contains(t, c.waitSealed(), "verification passed")
+}
+
+// A clean stop of the collector, as in a deployment or a reboot, must keep
+// what it acknowledged just as a kill does.
+func TestCollectorCleanStopKeepsTheSpool(t *testing.T) {
+	c := newCollectorLab(t, "1000")
+	c.startCollector()
+	for round := 1; round <= 3; round++ {
+		// Ingest is down, so the collector is mid-retry when it is stopped.
+		contains(t, c.ok("audit-sample", "emit", "--class", "sample.action", "--count", "5", "--instance", fmt.Sprintf("round-%d", round)), "recorded 5 of 5")
+		time.Sleep(300 * time.Millisecond)
+		c.col.Process.Signal(syscall.SIGTERM)
+		c.col.Wait()
+		c.startCollector()
+	}
+	c.start("all")
+	// Five events and a final heartbeat from each of three runs.
+	c.waitDistinct("sample.action", 15, nil)
+	c.waitDistinct("emitter.heartbeat", 3, nil)
 	contains(t, c.waitSealed(), "verification passed")
 }
 

@@ -177,7 +177,8 @@ class EmitterTest(unittest.TestCase):
         self.collector.status = 200
         e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
         # Each attempt used a sequence number: the hole is visible.
-        self.assertEqual(attrs(self.collector.got()[0])["audit.seq"], {"intValue": "4"})
+        actions = [r for r in self.collector.got() if r["eventName"] == "sample.action"]
+        self.assertEqual(attrs(actions[0])["audit.seq"], {"intValue": "4"})
 
         slow = self.emitter(timeout=0.05)
         self.collector.delay = 0.3
@@ -205,7 +206,7 @@ class EmitterTest(unittest.TestCase):
         for _ in range(3):
             e.sample_view(principal=WHO, outcome="succeeded", page="/b")
         wait_until(lambda: e.dropped == 3, "three drops")
-        self.assertEqual(len(self.collector.got()), 5)
+        self.assertEqual(len([r for r in self.collector.got() if r["eventName"] == "sample.view"]), 5)
 
         self.collector.status = 200
         self.collector.delay = 0.2
@@ -256,6 +257,74 @@ class EmitterTest(unittest.TestCase):
         e.sample_view(principal=WHO, outcome="succeeded", page="/late")
         self.assertEqual(e.dropped, before + 1)
         self.assertEqual(len(self.collector.got()), count)
+
+    def drops(self) -> list[dict[str, Any]]:
+        out = []
+        for r in self.collector.got():
+            if r["eventName"] == "audit.drop":
+                body = {kv["key"]: next(iter(kv["value"].values())) for kv in r["body"]["kvlistValue"]["values"]}
+                body["_seq"] = attrs(r)["audit.seq"]["intValue"]
+                body["_instance"] = r["resource"]["service.instance.id"]["stringValue"]
+                out.append(body)
+        return out
+
+    def test_every_number_not_sent_is_reported_in_a_drop_record(self) -> None:
+        e = self.emitter()
+        self.collector.status = 503
+        for _ in range(2):
+            with self.assertRaises(NotRecorded):
+                e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        self.collector.status = 400
+        with self.assertRaises(NotRecorded):
+            e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        self.collector.status = 503
+        e.sample_view(principal=WHO, outcome="succeeded", page="/x")
+        e.sample_view(principal=WHO, outcome="succeeded", page="/y")
+        wait_until(lambda: e.dropped == 2, "two drops")
+        self.assertEqual(self.collector.got(), [])
+
+        # The collector is back: the next event that gets through carries the drop records after it.
+        self.collector.status = 200
+        e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        wait_until(lambda: len(self.drops()) == 3, "three drop records")
+        got = {(d["dropped_class"], d["reason"]): (d["first_seq"], d["last_seq"], d["count"]) for d in self.drops()}
+        self.assertEqual(
+            got,
+            {
+                ("sample.action", "spool_full"): ("1", "2", "2"),
+                ("sample.action", "collector_refused"): ("3", "3", "1"),
+                ("sample.view", "spool_full"): ("1", "2", "2"),
+            },
+        )
+        self.assertEqual(sorted(d["_seq"] for d in self.drops()), ["1", "2", "3"])
+        self.assertTrue(all(d["emitter_instance"] == e.instance for d in self.drops()))
+        # Reported once.
+        e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        time.sleep(0.1)
+        self.assertEqual(len(self.drops()), 3)
+
+    def test_drops_are_reported_on_close_before_the_final_heartbeat(self) -> None:
+        e = self.emitter()
+        self.collector.status = 503
+        with self.assertRaises(NotRecorded):
+            e.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        self.collector.status = 200
+        e.close()
+        records = self.collector.got()
+        self.assertEqual([r["eventName"] for r in records], ["audit.drop", "emitter.heartbeat"])
+        body = {kv["key"]: kv["value"] for kv in records[1]["body"]["kvlistValue"]["values"]}
+        last = {kv["key"]: kv["value"] for kv in body["last_seq"]["kvlistValue"]["values"]}
+        self.assertEqual(last["audit.drop"], {"intValue": "1"})
+        self.assertEqual(last["sample.action"], {"intValue": "1"})
+
+    def test_a_collector_that_is_down_is_reported_as_unavailable(self) -> None:
+        down = self.emitter(endpoint="http://127.0.0.1:1")
+        with self.assertRaises(NotRecorded):
+            down.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        down._url = self.collector.url + "/v1/logs"  # the collector comes back
+        down.sample_action(principal=WHO, outcome="attempted", operation="transfer")
+        wait_until(lambda: len(self.drops()) == 1, "a drop record")
+        self.assertEqual((self.drops()[0]["reason"], self.drops()[0]["first_seq"]), ("collector_unavailable", "1"))
 
     def test_context_manager_sends_the_final_heartbeat(self) -> None:
         with Emitter(tenant=TENANT, source_id="svc", endpoint=self.collector.url, heartbeat_interval=None) as e:

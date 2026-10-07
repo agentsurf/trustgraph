@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { after, before, beforeEach, test } from "node:test";
+import { after, afterEach, before, beforeEach, test } from "node:test";
 
 import { Correlation, Emitter, NotRecorded, currentCorrelation, newUuidV7, sampleView, withCorrelation } from "../src/index.ts";
 import type { EmitterOptions, Principal } from "../src/index.ts";
@@ -69,6 +69,22 @@ beforeEach(() => {
   collector.status = 200;
   collector.delayMs = 0;
 });
+
+// Each test's emitters are stopped before the next test starts, so nothing
+// from one test arrives during another.
+afterEach(async () => {
+  collector.status = 200;
+  collector.delayMs = 0;
+  await Promise.all(emitters.splice(0).map((e) => e.close()));
+  await new Promise((r) => setTimeout(r, 350));
+});
+
+/** The records one emitter sent, optionally of one class. */
+function from(e: Emitter, eventClass?: string): Rec[] {
+  return collector.records.filter(
+    (r) => (r.resource["service.instance.id"] as { stringValue: string }).stringValue === e.instance && (eventClass === undefined || r.eventName === eventClass),
+  );
+}
 
 function emitter(change: Partial<EmitterOptions> = {}): Emitter {
   const e = new Emitter({ tenant: TENANT, sourceId: "svc", endpoint: collector.url, heartbeatIntervalMs: 0, timeoutMs: 2000, ...change });
@@ -164,7 +180,7 @@ test("fail-closed rejects and the action must not run", async () => {
   collector.status = 200;
   await e.sampleAction({ principal: WHO, outcome: "attempted", operation: "transfer" });
   // Each attempt used a sequence number: the hole is visible.
-  assert.deepEqual(attrs(collector.records[0]!)["audit.seq"], { intValue: "4" });
+  assert.deepEqual(attrs(collector.records.find((r) => r.eventName === "sample.action")!)["audit.seq"], { intValue: "4" });
 
   const slow = emitter({ timeoutMs: 50 });
   collector.delayMs = 300;
@@ -184,14 +200,15 @@ test("fail-open never waits and counts drops", async () => {
   const start = Date.now();
   for (let i = 0; i < 5; i++) await e.sampleView({ principal: WHO, outcome: "succeeded", page: "/a" });
   assert.ok(Date.now() - start < 80, "fail-open emits waited for the collector");
-  await waitUntil(() => collector.records.length === 5, "five records");
+  await waitUntil(() => from(e, "sample.view").length === 5, "five records");
+  await new Promise((r) => setTimeout(r, 150)); // the last answer is back
   assert.equal(e.dropped, 0);
 
   collector.delayMs = 0;
   collector.status = 503;
   for (let i = 0; i < 3; i++) await e.sampleView({ principal: WHO, outcome: "succeeded", page: "/b" });
   await waitUntil(() => e.dropped === 3, "three drops");
-  assert.equal(collector.records.length, 5);
+  assert.equal(from(e, "sample.view").length, 5);
 
   collector.status = 200;
   collector.delayMs = 200;
@@ -241,6 +258,95 @@ test("heartbeat and close", async () => {
   await e.sampleView({ principal: WHO, outcome: "succeeded", page: "/late" });
   assert.equal(e.dropped, before + 1);
   assert.equal(collector.records.length, count);
+});
+
+function drops(): Record<string, string>[] {
+  return collector.records
+    .filter((r) => r.eventName === "audit.drop")
+    .map((r) => {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(body(r))) out[k] = String(Object.values(v)[0]);
+      out["_seq"] = (attrs(r)["audit.seq"] as { intValue: string }).intValue;
+      out["_instance"] = (r.resource["service.instance.id"] as { stringValue: string }).stringValue;
+      return out;
+    });
+}
+
+test("every number not sent is reported in a drop record", async () => {
+  const e = emitter();
+  const action = () => e.sampleAction({ principal: WHO, outcome: "attempted", operation: "transfer" });
+  collector.status = 503;
+  await assert.rejects(action, NotRecorded);
+  await assert.rejects(action, NotRecorded);
+  collector.status = 400;
+  await assert.rejects(action, NotRecorded);
+  collector.status = 503;
+  await e.sampleView({ principal: WHO, outcome: "succeeded", page: "/x" });
+  await e.sampleView({ principal: WHO, outcome: "succeeded", page: "/y" });
+  await waitUntil(() => e.dropped === 2, "two drops");
+  assert.equal(collector.records.length, 0);
+
+  // The collector is back: the next event that gets through carries the drop records after it.
+  collector.status = 200;
+  await action();
+  await waitUntil(() => drops().length === 3, "three drop records");
+  const got = Object.fromEntries(drops().map((d) => [`${d["dropped_class"]}/${d["reason"]}`, [d["first_seq"], d["last_seq"], d["count"]]]));
+  assert.deepEqual(got, {
+    "sample.action/spool_full": ["1", "2", "2"],
+    "sample.action/collector_refused": ["3", "3", "1"],
+    "sample.view/spool_full": ["1", "2", "2"],
+  });
+  assert.deepEqual(drops().map((d) => d["_seq"]).sort(), ["1", "2", "3"]);
+  assert.ok(drops().every((d) => d["emitter_instance"] === e.instance));
+  // Reported once.
+  await action();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(drops().length, 3);
+});
+
+test("drops are reported on close, before the final heartbeat", async () => {
+  const e = emitter();
+  collector.status = 503;
+  await assert.rejects(() => e.sampleAction({ principal: WHO, outcome: "attempted", operation: "transfer" }), NotRecorded);
+  collector.status = 200;
+  await e.close();
+  assert.deepEqual(collector.records.map((r) => r.eventName), ["audit.drop", "emitter.heartbeat"]);
+  const last = Object.fromEntries(
+    (body(collector.records[1]!)["last_seq"] as { kvlistValue: { values: { key: string; value: Value }[] } }).kvlistValue.values.map((kv) => [kv.key, kv.value]),
+  );
+  assert.deepEqual(last["audit.drop"], { intValue: "1" });
+  assert.deepEqual(last["sample.action"], { intValue: "1" });
+});
+
+test("a collector that is down is reported as unavailable", async () => {
+  // A port that refuses, then the real collector: one emitter cannot change
+  // endpoint, so a tiny proxy server stands in for the collector coming back.
+  const { createServer: create } = await import("node:http");
+  let up = false;
+  const proxy = create((req, res) => {
+    if (!up) {
+      req.socket.destroy();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", async () => {
+      const r = await fetch(collector.url + "/v1/logs", { method: "POST", headers: { "Content-Type": "application/json" }, body: Buffer.concat(chunks) });
+      res.writeHead(r.status).end(await r.text());
+    });
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const { port } = proxy.address() as { port: number };
+  const e = emitter({ endpoint: `http://127.0.0.1:${port}` });
+  const action = () => e.sampleAction({ principal: WHO, outcome: "attempted", operation: "transfer" });
+  await assert.rejects(action, NotRecorded);
+  up = true;
+  await action();
+  await waitUntil(() => drops().length === 1, "a drop record");
+  assert.deepEqual([drops()[0]!["reason"], drops()[0]!["first_seq"]], ["collector_unavailable", "1"]);
+  await e.close();
+  proxy.closeAllConnections();
+  await new Promise<void>((resolve) => proxy.close(() => resolve()));
 });
 
 test("configuration", async () => {

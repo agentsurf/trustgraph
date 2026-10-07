@@ -180,13 +180,15 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 
 **Human test**
 
-1. Run `audit-sample load --count 2000 --mix default`. *Expect:* the completeness report shows every emitter contiguous, zero holes.
-2. Run it again and kill ingest halfway. Restart it. *Expect:* after catch-up, emitted equals sealed. Zero holes.
-3. Run `audit-sample load --count 100 --skip-seq 41-45` (the sample withholds five events). *Expect:* after the grace period, one loss finding naming the instance, the class and sequence 41 to 45.
-4. Send five events of an unregistered class in the middle of a run. *Expect:* five sequence holes, each explained by a refusal record. No loss finding.
-5. Set the spool limit low and stop ingest during a fail-open load. *Expect:* an `audit.drop` record with a count; the report shows those holes as dropped, not lost.
-6. Stop one sample emitter cleanly and kill another. *Expect:* the first shows as quiet with a final heartbeat; the second raises a silence alert.
-7. Run the whole fault suite from the bundle (`lab/fault-suite.sh`). *Expect:* a summary table, one line per fault, all showing the identity holds.
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-3.md`.)*
+
+1. Run `audit-sample load --count 400`. *Expect:* `auditd completeness` shows the emitter complete, nothing missing.
+2. Run a load and kill ingest halfway. Restart it. *Expect:* after catch-up, everything issued is sealed. Nothing missing.
+3. Run `audit-sample load --count 100 --withhold 41-45`: the sample takes five sequence numbers and sends nothing. *Expect:* after the grace period, one loss finding naming the instance, the class and sequence 41 to 45.
+4. Run a load with `--refuse 21-25`: five events are sent in a form ingest must refuse. *Expect:* five sequence holes, each explained by a refusal record. No loss finding.
+5. Stop the collector during a load. *Expect:* the events not handed off are reported by the emitter in drop records once the collector is back; the report shows them as dropped, not missing.
+6. Stop one emitter cleanly and kill another. *Expect:* the first shows as quiet, with a final heartbeat; the second raises a silence finding.
+7. Run the whole fault suite: `./fault-suite.sh`. *Expect:* one line per fault, all showing the identity holds.
 
 ### Stage 4. Hot index and audited reads (M4)
 
@@ -440,6 +442,7 @@ deploy/lab/
   up.sh  down.sh          start with a health check; stop and remove all data
   seed.sh                 tenants, credentials and the collector's key; writes lab.env
   ctl.sh                  start, stop or kill ingest or the collector
+  fault-suite.sh          the stage 3 suite: a load, a fault, and the accounting check
   smoke.sh                end-to-end check, under two minutes
   collect-logs.sh         bundles state and logs for a defect report
   selftest.sh             runs all of the above twice from clean; part of `make check`

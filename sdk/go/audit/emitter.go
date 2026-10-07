@@ -38,6 +38,47 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	// HTTPClient is used to reach the collector. Default: a new client.
 	HTTPClient *http.Client
+	// Trace, when set, is called once for every event the emitter stamps,
+	// with what became of it: nil when the collector took it, otherwise the
+	// reason it was not handed off. It is for diagnostics and test ledgers,
+	// and must not block.
+	Trace func(class string, seq int64, err error)
+	// FaultWithhold is for testing completeness accounting. When it returns
+	// true for an event, the event takes its sequence number and is then
+	// silently not sent and not reported: a loss.
+	FaultWithhold func(class string, seq int64) bool
+}
+
+// Reasons an event was not handed off, as audit.drop records them.
+const (
+	reasonSpoolFull   = "spool_full"            // the collector's spool, or the hand-off queue, was full
+	reasonUnavailable = "collector_unavailable" // the collector could not be reached
+	reasonRefused     = "collector_refused"     // the collector refused the event
+)
+
+type seqRange struct{ first, last int64 }
+
+type dropKey struct{ class, reason string }
+
+// collectorError is an answer from the collector other than success.
+type collectorError struct {
+	status int
+	msg    string
+}
+
+func (e *collectorError) Error() string { return e.msg }
+
+func reasonFor(err error) string {
+	var ce *collectorError
+	if errors.As(err, &ce) {
+		if ce.status == http.StatusServiceUnavailable || ce.status == http.StatusTooManyRequests {
+			return reasonSpoolFull
+		}
+		if ce.status >= 400 && ce.status < 500 {
+			return reasonRefused
+		}
+	}
+	return reasonUnavailable
 }
 
 // ErrNotRecorded is returned when a fail-closed event could not be handed to
@@ -57,6 +98,13 @@ type Emitter struct {
 	dropped int64 // since the last heartbeat
 	total   int64 // dropped since the start
 	closed  bool
+	// Sequence numbers issued but not handed off, by class and reason, until
+	// an audit.drop record for them is built; and the records built but not
+	// yet delivered. Every number the emitter issues is thereby either sent
+	// or reported.
+	notSent map[dropKey][]seqRange
+	unsent  []map[string]any
+	kick    chan struct{}
 
 	queue chan map[string]any
 	wg    sync.WaitGroup
@@ -89,18 +137,21 @@ func NewEmitter(cfg Config) (*Emitter, error) {
 		cfg.HeartbeatInterval = 30 * time.Second
 	}
 	e := &Emitter{
-		cfg:    cfg,
-		url:    strings.TrimRight(cfg.Endpoint, "/") + "/v1/logs",
-		client: cfg.HTTPClient,
-		seq:    map[string]int64{},
-		queue:  make(chan map[string]any, cfg.QueueSize),
-		stop:   make(chan struct{}),
+		cfg:     cfg,
+		url:     strings.TrimRight(cfg.Endpoint, "/") + "/v1/logs",
+		client:  cfg.HTTPClient,
+		seq:     map[string]int64{},
+		queue:   make(chan map[string]any, cfg.QueueSize),
+		stop:    make(chan struct{}),
+		notSent: map[dropKey][]seqRange{},
+		kick:    make(chan struct{}, 1),
 	}
 	if e.client == nil {
 		e.client = &http.Client{}
 	}
-	e.wg.Add(1)
+	e.wg.Add(2)
 	go e.handOff()
+	go e.reportDrops()
 	if cfg.HeartbeatInterval > 0 {
 		e.wg.Add(1)
 		go e.heartbeats()
@@ -136,37 +187,163 @@ func (e *Emitter) Emit(ctx context.Context, d Draft) error {
 		if d.failClosed {
 			return fmt.Errorf("%w: the emitter is closed", ErrNotRecorded)
 		}
-		e.drop(1)
+		e.mu.Lock()
+		e.dropped++
+		e.total++
+		e.mu.Unlock()
+		return nil
+	}
+	if e.cfg.FaultWithhold != nil && e.cfg.FaultWithhold(d.Class(), ev["emitter_seq"].(int64)) {
 		return nil
 	}
 	if d.failClosed {
-		if err := e.post(ctx, ev); err != nil {
+		err := e.post(ctx, ev)
+		e.trace(ev, err)
+		if err != nil {
+			// The number was issued and the event is not recorded. The
+			// caller is told, and a drop record will say so too.
+			e.notHandedOff(ev, reasonFor(err), false)
 			return fmt.Errorf("%w: %v", ErrNotRecorded, err)
 		}
+		e.wake()
 		return nil
 	}
 	select {
 	case e.queue <- ev:
 	default:
-		e.drop(1)
+		e.trace(ev, errors.New("the hand-off queue is full"))
+		e.notHandedOff(ev, reasonSpoolFull, true)
 	}
 	return nil
 }
 
-func (e *Emitter) drop(n int64) {
+func (e *Emitter) trace(ev map[string]any, err error) {
+	if e.cfg.Trace != nil {
+		class, _ := ev["class"].(string)
+		seq, _ := ev["emitter_seq"].(int64)
+		e.cfg.Trace(class, seq, err)
+	}
+}
+
+// notHandedOff notes that an event's sequence number was issued and the
+// event was not sent, so that an audit.drop record accounts for the number.
+func (e *Emitter) notHandedOff(ev map[string]any, reason string, failOpen bool) {
+	class, _ := ev["class"].(string)
+	seq, _ := ev["emitter_seq"].(int64)
 	e.mu.Lock()
-	e.dropped += n
-	e.total += n
+	defer e.mu.Unlock()
+	if failOpen {
+		e.dropped++
+		e.total++
+	}
+	if class == "audit.drop" {
+		return // a drop record is retried, never itself reported as dropped
+	}
+	key := dropKey{class, reason}
+	ranges := e.notSent[key]
+	if n := len(ranges); n > 0 && ranges[n-1].last == seq-1 {
+		ranges[n-1].last = seq
+	} else {
+		ranges = append(ranges, seqRange{seq, seq})
+	}
+	e.notSent[key] = ranges
+}
+
+// wake asks for pending drop records to be sent: the collector just took an
+// event, so it is likely to take these.
+func (e *Emitter) wake() {
+	select {
+	case e.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Emitter) reportDrops() {
+	defer e.wg.Done()
+	for {
+		select {
+		case <-e.stop:
+			return
+		case <-e.kick:
+			e.flushDrops(context.Background())
+		}
+	}
+}
+
+// flushDrops builds an audit.drop record for every run of numbers not yet
+// reported and delivers what it can. A record that cannot be delivered is
+// kept, unchanged, and sent again later: the same id, so a resend is
+// recognised.
+func (e *Emitter) flushDrops(ctx context.Context) {
+	e.mu.Lock()
+	keys := make([]dropKey, 0, len(e.notSent))
+	for k := range e.notSent {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].class != keys[j].class {
+			return keys[i].class < keys[j].class
+		}
+		return keys[i].reason < keys[j].reason
+	})
+	type pending struct {
+		key dropKey
+		r   seqRange
+	}
+	var build []pending
+	for _, k := range keys {
+		for _, r := range e.notSent[k] {
+			build = append(build, pending{k, r})
+		}
+	}
+	e.notSent = map[dropKey][]seqRange{}
+	closed := e.closed
 	e.mu.Unlock()
+
+	for _, p := range build {
+		d, err := AuditDrop(AuditDropParams{
+			Core:            Core{Principal: []Principal{{Kind: "service", ID: e.cfg.SourceID}}, Outcome: "failed"},
+			EmitterInstance: e.cfg.Instance, DroppedClass: p.key.class,
+			FirstSeq: p.r.first, LastSeq: p.r.last, Count: p.r.last - p.r.first + 1, Reason: p.key.reason,
+		})
+		if err != nil {
+			continue
+		}
+		ev, _ := e.stampOpen(ctx, d, closed)
+		e.mu.Lock()
+		e.unsent = append(e.unsent, ev)
+		e.mu.Unlock()
+	}
+	for {
+		e.mu.Lock()
+		if len(e.unsent) == 0 {
+			e.mu.Unlock()
+			return
+		}
+		ev := e.unsent[0]
+		e.mu.Unlock()
+		if err := e.post(ctx, ev); err != nil {
+			return // kept for the next try
+		}
+		e.mu.Lock()
+		e.unsent = e.unsent[1:]
+		e.mu.Unlock()
+	}
 }
 
 // stamp adds what only the emitter knows: id, tenant, source, instance, the
 // next sequence number for the class, the time and the correlation.
 func (e *Emitter) stamp(ctx context.Context, d Draft) (map[string]any, bool) {
+	return e.stampOpen(ctx, d, false)
+}
+
+// stampOpen is stamp, optionally for an emitter that is closing and still
+// has its own last records to send.
+func (e *Emitter) stampOpen(ctx context.Context, d Draft, evenIfClosed bool) (map[string]any, bool) {
 	ev := d.Map()
 	now := time.Now()
 	e.mu.Lock()
-	if e.closed {
+	if e.closed && !evenIfClosed {
 		e.mu.Unlock()
 		return nil, true
 	}
@@ -194,8 +371,12 @@ func (e *Emitter) handOff() {
 	defer e.wg.Done()
 	for ev := range e.queue {
 		ctx, cancel := context.WithTimeout(context.Background(), e.cfg.Timeout)
-		if err := e.post(ctx, ev); err != nil {
-			e.drop(1)
+		err := e.post(ctx, ev)
+		e.trace(ev, err)
+		if err != nil {
+			e.notHandedOff(ev, reasonFor(err), true)
+		} else {
+			e.wake()
 		}
 		cancel()
 	}
@@ -239,8 +420,11 @@ func (e *Emitter) heartbeat(state string) (Draft, error) {
 	return EmitterHeartbeat(p)
 }
 
-// Close hands off what is waiting, sends a final heartbeat and stops the
-// emitter. Events emitted afterwards are refused.
+// Close hands off what is waiting, reports what was not handed off, sends a
+// final heartbeat and stops the emitter. Events emitted afterwards are
+// refused. If the collector will not take the last records, Close keeps
+// trying until ctx ends, or for the emitter's Timeout when ctx has no
+// deadline.
 func (e *Emitter) Close(ctx context.Context) error {
 	e.mu.Lock()
 	if e.closed {
@@ -248,10 +432,10 @@ func (e *Emitter) Close(ctx context.Context) error {
 		return nil
 	}
 	e.mu.Unlock()
-	final, err := e.heartbeat("final")
-	var ev map[string]any
-	if err == nil {
-		ev, _ = e.stamp(ctx, final)
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.cfg.Timeout)
+		defer cancel()
 	}
 	e.mu.Lock()
 	e.closed = true
@@ -259,15 +443,48 @@ func (e *Emitter) Close(ctx context.Context) error {
 	close(e.stop)
 	close(e.queue)
 	e.wg.Wait()
+	// Everything not handed off is reported before the goodbye, so the final
+	// heartbeat's numbers are all accounted for. A collector that is full or
+	// restarting right now may take them in a moment.
+	pause := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+			return true
+		}
+	}
+	for {
+		e.flushDrops(ctx)
+		e.mu.Lock()
+		left := len(e.unsent) + len(e.notSent)
+		e.mu.Unlock()
+		if left == 0 {
+			break
+		}
+		if !pause() {
+			return fmt.Errorf("%d drop records not delivered: the collector did not take them before the deadline", left)
+		}
+	}
+	final, err := e.heartbeat("final")
+	var ev map[string]any
+	if err == nil {
+		ev, _ = e.stampOpen(ctx, final, true)
+	}
 	if ev == nil {
 		return err
 	}
 	// The final heartbeat goes last and is waited for, so a clean stop is
 	// told apart from a kill.
-	if err := e.post(ctx, ev); err != nil {
-		return fmt.Errorf("final heartbeat not sent: %w", err)
+	for {
+		err := e.post(ctx, ev)
+		if err == nil {
+			return nil
+		}
+		if !pause() {
+			return fmt.Errorf("final heartbeat not sent: %w", err)
+		}
 	}
-	return nil
 }
 
 // post sends one event to the collector as OTLP JSON and waits for its
@@ -291,7 +508,7 @@ func (e *Emitter) post(ctx context.Context, ev map[string]any) error {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the collector answered %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		return &collectorError{resp.StatusCode, fmt.Sprintf("the collector answered %s: %s", resp.Status, strings.TrimSpace(string(raw)))}
 	}
 	return nil
 }

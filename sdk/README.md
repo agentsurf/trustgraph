@@ -58,6 +58,13 @@ if err := em.SampleAction(ctx, audit.SampleActionParams{Core: core, Operation: "
 doTheTransfer()
 ```
 
+## Nothing the emitter knows about is left unexplained
+
+Every event takes a sequence number, per class, before it is sent. If the event is then not handed off, whether a fail-closed emit failed or a fail-open event was dropped, the emitter remembers the number. Once the collector takes events again it sends an `audit.drop` record naming the class, the numbers and the reason: `spool_full`, `collector_unavailable` or `collector_refused`. The service uses these to tell an event that was never recorded from one that was lost.
+
+- Closing the emitter reports what is outstanding before the final heartbeat, and keeps trying until its deadline.
+- A process that is killed cannot report. For a fail-closed class nothing is hidden by that: an emit that did not return was never acknowledged, so the action did not run. For a fail-open class, events not yet handed off are lost without trace. That is the one accepted loss, and it is why a class that must not be lost is fail-closed.
+
 ## Correlation
 
 - `Correlation.from_headers` reads `traceparent`, and the chain id from `audit-chain-id` or the `baggage` member `audit.chain_id`. A hop that receives no chain id starts one.

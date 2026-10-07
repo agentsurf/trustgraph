@@ -12,5 +12,5 @@ extension:
   first_seq:        {type: integer, required: true}
   last_seq:         {type: integer, required: true}
   count:            {type: integer, required: true}
-  reason:           {type: enum, values: [spool_full, collector_unavailable], required: true}
+  reason:           {type: enum, values: [spool_full, collector_unavailable, collector_refused], required: true}
 sensitive: []

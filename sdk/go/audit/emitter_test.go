@@ -79,6 +79,33 @@ func (f *fakeCollector) got() []map[string]any {
 	return append([]map[string]any{}, f.events...)
 }
 
+func (f *fakeCollector) ofClass(class string) []map[string]any {
+	var out []map[string]any
+	for _, ev := range f.got() {
+		if ev["class"] == class {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// waitDrops waits for n audit.drop records and returns their extensions.
+func (f *fakeCollector) waitDrops(n int) []map[string]any {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.ofClass("audit.drop")) < n {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("collector has %d drop records, want %d", len(f.ofClass("audit.drop")), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var out []map[string]any
+	for _, ev := range f.ofClass("audit.drop") {
+		out = append(out, ev["extension"].(map[string]any))
+	}
+	return out
+}
+
 func (f *fakeCollector) waitFor(n int) []map[string]any {
 	f.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -210,7 +237,7 @@ func TestFailClosed(t *testing.T) {
 		t.Fatal("a failed fail-closed emit was counted as a drop; it is an error, not a drop")
 	}
 	// The sequence number was used by each attempt: the hole is visible.
-	if got := f.got(); len(got) != 1 || got[0]["emitter_seq"] != float64(3) {
+	if got := f.ofClass("sample.action"); len(got) != 1 || got[0]["emitter_seq"] != float64(3) {
 		t.Fatalf("%v", got)
 	}
 
@@ -271,8 +298,8 @@ func TestFailOpen(t *testing.T) {
 	for e.Dropped() != 3 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if e.Dropped() != 3 || len(f.got()) != 5 {
-		t.Fatalf("dropped %d, collector has %d", e.Dropped(), len(f.got()))
+	if e.Dropped() != 3 || len(f.ofClass("sample.view")) != 5 {
+		t.Fatalf("dropped %d, collector has %d", e.Dropped(), len(f.ofClass("sample.view")))
 	}
 
 	// The hand-off queue is full: drops are immediate and counted.
@@ -358,6 +385,146 @@ func TestHeartbeatAndClose(t *testing.T) {
 	}
 	if len(f.got()) != len(all) {
 		t.Fatal("an event reached the collector after Close")
+	}
+}
+
+// Every sequence number the emitter issues is either sent or reported in an
+// audit.drop record, with the reason. Nothing it knows about is left as an
+// unexplained hole.
+func TestDropRecords(t *testing.T) {
+	reg, probs := registry.Load("../../../registry")
+	if len(probs) > 0 {
+		t.Fatal(probs)
+	}
+	f := newFakeCollector(t)
+	e := newTestEmitter(t, f, nil)
+	ctx := context.Background()
+
+	// Fail-closed emits that fail: numbers 1 to 3, for three reasons.
+	f.set(503, 0)
+	e.SampleAction(ctx, action("a"))
+	e.SampleAction(ctx, action("b"))
+	f.set(400, 0)
+	e.SampleAction(ctx, action("c"))
+	// Fail-open events the collector would not take: numbers 1 and 2.
+	f.set(503, 0)
+	e.SampleView(ctx, view("/x"))
+	e.SampleView(ctx, view("/y"))
+	deadline := time.Now().Add(5 * time.Second)
+	for e.Dropped() != 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(f.got()) != 0 {
+		t.Fatal("something was accepted while the collector was refusing")
+	}
+
+	// The collector is back. The next event that gets through carries the
+	// drop records after it.
+	f.set(200, 0)
+	if err := e.SampleAction(ctx, action("d")); err != nil {
+		t.Fatal(err)
+	}
+	drops := f.waitDrops(3)
+	got := map[string]map[string]any{}
+	for _, d := range drops {
+		got[d["dropped_class"].(string)+"/"+d["reason"].(string)] = d
+	}
+	want := map[string][3]float64{
+		"sample.action/spool_full":        {1, 2, 2},
+		"sample.action/collector_refused": {3, 3, 1},
+		"sample.view/spool_full":          {1, 2, 2},
+	}
+	for key, w := range want {
+		d := got[key]
+		if d == nil || d["first_seq"] != w[0] || d["last_seq"] != w[1] || d["count"] != w[2] || d["emitter_instance"] != e.Instance() {
+			t.Errorf("%s: %v, want first %v last %v count %v", key, d, w[0], w[1], w[2])
+		}
+	}
+	for i, ev := range f.ofClass("audit.drop") {
+		if probs := contract.ValidateEmitted(ev, reg); len(probs) > 0 {
+			t.Fatalf("drop record does not fit the contract: %v", probs)
+		}
+		if ev["emitter_seq"] != float64(i+1) {
+			t.Fatalf("drop records have their own sequence from 1: %v", ev["emitter_seq"])
+		}
+	}
+	// Reported once: nothing more arrives.
+	e.SampleAction(ctx, action("e"))
+	time.Sleep(100 * time.Millisecond)
+	if n := len(f.ofClass("audit.drop")); n != 3 {
+		t.Fatalf("%d drop records, want 3", n)
+	}
+}
+
+// A drop record that cannot be delivered is kept and sent again, as the same
+// event, so the numbers it accounts for are never left unexplained while the
+// emitter lives.
+func TestDropRecordIsRetried(t *testing.T) {
+	f := newFakeCollector(t)
+	e := newTestEmitter(t, f, nil)
+	ctx := context.Background()
+	f.srv.Config.SetKeepAlivesEnabled(false)
+
+	f.set(503, 0)
+	e.SampleAction(ctx, action("lost"))
+	// Still down when Close tries to report it.
+	closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	e2 := newTestEmitter(t, f, nil)
+	e2.SampleAction(closeCtx, action("lost too"))
+	cancel()
+	if len(f.got()) != 0 {
+		t.Fatal("accepted while down")
+	}
+	// Back up: the first emitter's record goes out with its next event.
+	f.set(200, 0)
+	e.SampleAction(ctx, action("ok"))
+	drops := f.waitDrops(1)
+	if drops[0]["first_seq"] != float64(1) || drops[0]["reason"] != "spool_full" {
+		t.Fatalf("%v", drops[0])
+	}
+	// The second emitter reports on Close, before its final heartbeat.
+	if err := e2.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var fromE2 []map[string]any
+	for _, ev := range f.got() {
+		if ev["emitter_instance"] == e2.Instance() {
+			fromE2 = append(fromE2, ev)
+		}
+	}
+	if len(fromE2) != 2 || fromE2[0]["class"] != "audit.drop" || fromE2[1]["class"] != "emitter.heartbeat" {
+		t.Fatalf("on Close, the drop record then the final heartbeat: %v", fromE2)
+	}
+	// The final heartbeat counts the drop record's own sequence number.
+	last := fromE2[1]["extension"].(map[string]any)["last_seq"].(map[string]any)
+	if last["audit.drop"] != float64(1) || last["sample.action"] != float64(1) {
+		t.Fatalf("%v", last)
+	}
+}
+
+// The fault hook takes a sequence number and sends nothing: a loss the
+// emitter does not report, for testing that the service notices.
+func TestFaultWithhold(t *testing.T) {
+	f := newFakeCollector(t)
+	e := newTestEmitter(t, f, func(c *Config) {
+		c.FaultWithhold = func(class string, seq int64) bool { return class == "sample.action" && seq >= 2 && seq <= 3 }
+	})
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if err := e.SampleAction(ctx, action("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	var seqs []float64
+	for _, ev := range f.ofClass("sample.action") {
+		seqs = append(seqs, ev["emitter_seq"].(float64))
+	}
+	if len(seqs) != 3 || seqs[0] != 1 || seqs[1] != 4 || seqs[2] != 5 {
+		t.Fatalf("%v", seqs)
+	}
+	if len(f.ofClass("audit.drop")) != 0 || e.Dropped() != 0 {
+		t.Fatal("a withheld event was reported; it must look like a loss")
 	}
 }
 

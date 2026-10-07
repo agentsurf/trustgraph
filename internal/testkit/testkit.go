@@ -201,3 +201,62 @@ func Contains(t testing.TB, s string, parts ...string) {
 		}
 	}
 }
+
+// Stamp turns a draft into a full event from the given instance and sequence
+// number, as an emitter would.
+func Stamp(t testing.TB, d audit.Draft, tenant, instance string, seq int) map[string]any {
+	t.Helper()
+	ev := d.Map()
+	now := time.Now()
+	ev[contract.FieldID] = contract.NewUUIDv7(now)
+	ev[contract.FieldTenant] = tenant
+	ev[contract.FieldSourceID] = "svc"
+	ev[contract.FieldEmitterInstance] = instance
+	ev[contract.FieldEmitterSeq] = seq
+	ev[contract.FieldEventTime] = contract.FormatTime(now)
+	return Normal(t, ev)
+}
+
+// Views builds one sample.view event per sequence number given.
+func Views(t testing.TB, tenant, instance string, seqs ...int) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, seq := range seqs {
+		d, err := audit.SampleView(audit.SampleViewParams{
+			Core: audit.Core{Principal: []audit.Principal{{Kind: "service", ID: "svc"}}, Outcome: "succeeded"},
+			Page: fmt.Sprintf("/p/%d", seq),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, Stamp(t, d, tenant, instance, seq))
+	}
+	return out
+}
+
+// Heartbeat builds an emitter.heartbeat event.
+func Heartbeat(t testing.TB, tenant, instance string, seq int, state string, last map[string]any) map[string]any {
+	t.Helper()
+	d, err := audit.EmitterHeartbeat(audit.EmitterHeartbeatParams{
+		Core:    audit.Core{Principal: []audit.Principal{{Kind: "service", ID: "svc"}}, Outcome: "succeeded"},
+		LastSeq: last, State: state,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Stamp(t, d, tenant, instance, seq)
+}
+
+// Drop builds an audit.drop event: the emitter's own account of events it
+// did not hand off.
+func Drop(t testing.TB, tenant, instance string, seq int, class string, first, last int64, reason string) map[string]any {
+	t.Helper()
+	d, err := audit.AuditDrop(audit.AuditDropParams{
+		Core:            audit.Core{Principal: []audit.Principal{{Kind: "service", ID: "svc"}}, Outcome: "failed"},
+		EmitterInstance: instance, DroppedClass: class, FirstSeq: first, LastSeq: last, Count: last - first + 1, Reason: reason,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Stamp(t, d, tenant, instance, seq)
+}

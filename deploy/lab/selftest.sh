@@ -15,6 +15,8 @@ sed -e "s|^LAB_DATA_DIR=.*|LAB_DATA_DIR=$work/data|" \
     -e "s|^LAB_LISTEN=.*|LAB_LISTEN=127.0.0.1:$port|" \
     -e "s|^LAB_COLLECTOR=.*|LAB_COLLECTOR=127.0.0.1:$collector_port|" \
     -e "s|^LAB_CREDENTIAL_REFRESH=.*|LAB_CREDENTIAL_REFRESH=200ms|" \
+    -e "s|^LAB_GRACE=.*|LAB_GRACE=2s|" \
+    -e "s|^LAB_SILENT_AFTER=.*|LAB_SILENT_AFTER=2s|" \
     -e "s|^LAB_SETTLE=.*|LAB_SETTLE=300ms|" \
     -e "s|^LAB_SEAL_INTERVAL=.*|LAB_SEAL_INTERVAL=100ms|" \
     "$LAB_DIR/.env.example" > "$LAB_ENV_FILE"
@@ -103,6 +105,10 @@ for run in 1 2; do
   expect "run $run: start ingest" 0 "ingest: started" "$LAB_DIR/ctl.sh" ingest start
   expect "run $run: smoke after the restarts" 0 "smoke: passed" "$LAB_DIR/smoke.sh"
   expect "run $run: ctl refuses a command it does not know" 2 "usage: ctl.sh" "$LAB_DIR/ctl.sh" ingest restart
+  if [ "$run" = 1 ]; then
+    expect "run $run: the fault suite" 0 "the identity holds for all 8 faults" "$LAB_DIR/fault-suite.sh"
+    expect "run $run: smoke after the fault suite" 0 "smoke: passed" "$LAB_DIR/smoke.sh"
+  fi
   if [ "$run" = 2 ]; then
     # A dead program is reported by smoke, not mistaken for a product defect.
     "$LAB_DIR/ctl.sh" collector kill >/dev/null

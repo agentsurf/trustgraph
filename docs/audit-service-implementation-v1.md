@@ -288,7 +288,7 @@ where e.asserted_at <= :t
 ### M3. Completeness and the fault suite
 
 1. Sequence reconstruction in the sealer; holes after a grace period become findings.
-2. `audit.drop` records from the collector; heartbeat handling.
+2. `audit.drop` records; heartbeat handling. *(Amended at stage 3: the records come from the SDK, not the collector. Only the emitter knows every sequence number it issued, and it is the only party still there when the collector is down. It reports each number it could not hand off, fail-open or fail-closed, once the collector takes events again.)*
 3. Fault suite under load: kill the SDK process, collector, ingest, sealer and database; cut the network; fill the spool; fail object storage.
 
 **Done when:** for every run, events emitted equal events sealed plus events named in refusal and drop records, for all fail-closed classes with no exceptions. The suite runs on every change from here on.
