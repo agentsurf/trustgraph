@@ -17,11 +17,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/agentsurf/trustgraph/internal/access"
+	"github.com/agentsurf/trustgraph/internal/api"
 	"github.com/agentsurf/trustgraph/internal/app"
 	"github.com/agentsurf/trustgraph/internal/completeness"
 	"github.com/agentsurf/trustgraph/internal/contract"
@@ -30,6 +33,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/ingest"
 	"github.com/agentsurf/trustgraph/internal/redact"
 	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/view"
 )
 
 const usage = `usage: auditd <command> [flags]
@@ -38,10 +42,22 @@ Run the service
   all              every role in one process (the default for testing)
   ingest           accept events and write them to the evidence log
   sealer           seal accepted segments into signed checkpoints
+  worker           build the index from sealed checkpoints
+  api              serve reads, each under a grant and each recorded
 
 Reports
   completeness     --tenant <id or name> [--json]   what arrived, and what is missing
   findings         --tenant <id or name> [--all] [--json]
+
+Read access
+  grant create     --tenant <id or name> --grantee <who> --ttl <duration>
+                   [--source a,b] [--class a,b] [--from <time>] [--to <time>]
+                   [--staff --reason <why>]
+  grant list       --tenant <id or name>
+  grant revoke     --id <grant id>
+
+Views
+  rebuild          --tenant <id or name>    empty the index and refill it from the evidence log
 
 Control plane
   tenant create    --name <name>
@@ -66,7 +82,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var err error
 	switch cmd := args[0]; {
-	case cmd == "all" || cmd == "ingest" || cmd == "sealer":
+	case cmd == "all" || cmd == "ingest" || cmd == "sealer" || cmd == "worker" || cmd == "api":
 		err = serve(ctx, cmd, args[1:], stderr)
 	case cmd == "tenant" && len(args) > 1 && args[1] == "create":
 		err = tenantCreate(ctx, args[2:], stdout, stderr)
@@ -76,6 +92,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = emitterCreate(ctx, args[2:], stdout, stderr)
 	case cmd == "emitter" && len(args) > 1 && args[1] == "revoke":
 		err = emitterRevoke(ctx, args[2:], stdout, stderr)
+	case cmd == "grant" && len(args) > 1 && args[1] == "create":
+		err = grantCreate(ctx, args[2:], stdout, stderr)
+	case cmd == "grant" && len(args) > 1 && args[1] == "list":
+		err = grantList(ctx, args[2:], stdout, stderr)
+	case cmd == "grant" && len(args) > 1 && args[1] == "revoke":
+		err = grantRevoke(ctx, args[2:], stdout, stderr)
+	case cmd == "rebuild":
+		err = rebuild(ctx, args[1:], stdout, stderr)
 	case cmd == "completeness":
 		err = completenessReport(ctx, args[1:], stdout, stderr)
 	case cmd == "findings":
@@ -132,6 +156,8 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 	var cfg app.Config
 	fs := newFlags(role, stderr, &cfg)
 	listen := fs.String("listen", envOr("TRUSTGRAPH_LISTEN", "127.0.0.1:4318"), "address the ingest gateway listens on [TRUSTGRAPH_LISTEN]")
+	apiListen := fs.String("api-listen", envOr("TRUSTGRAPH_API_LISTEN", "127.0.0.1:8080"), "address the read API listens on [TRUSTGRAPH_API_LISTEN]")
+	indexInterval := fs.Duration("index-interval", envDuration("TRUSTGRAPH_INDEX_INTERVAL", time.Second), "how often the worker looks for new checkpoints [TRUSTGRAPH_INDEX_INTERVAL]")
 	refresh := fs.Duration("credential-refresh", envDuration("TRUSTGRAPH_CREDENTIAL_REFRESH", 15*time.Second), "how often ingest reloads emitter credentials [TRUSTGRAPH_CREDENTIAL_REFRESH]")
 	settle := fs.Duration("settle", envDuration("TRUSTGRAPH_SETTLE", 5*time.Second), "how old a segment must be before it is sealed [TRUSTGRAPH_SETTLE]")
 	interval := fs.Duration("seal-interval", envDuration("TRUSTGRAPH_SEAL_INTERVAL", 2*time.Second), "how often the sealer looks for segments [TRUSTGRAPH_SEAL_INTERVAL]")
@@ -153,6 +179,14 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		}
 		defer ln.Close()
 	}
+	var apiLn net.Listener
+	if role == "all" || role == "api" {
+		var err error
+		if apiLn, err = net.Listen("tcp", *apiListen); err != nil {
+			return fmt.Errorf("the read API cannot listen on %s: %w", *apiListen, err)
+		}
+		defer apiLn.Close()
+	}
 	evidence, err := cfg.OpenEvidence(ctx)
 	if err != nil {
 		return err
@@ -160,7 +194,8 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 
 	var wg sync.WaitGroup
 	stopHTTP := func() {}
-	errs := make(chan error, 2)
+	stopAPI := func() {}
+	errs := make(chan error, 4)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -231,10 +266,47 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		}()
 	}
 
+	if role == "all" || role == "worker" {
+		ix := &view.Indexer{Evidence: evidence, DB: database, Log: log}
+		log.Info("worker is running", "interval", indexInterval.String())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := ix.Run(ctx, *indexInterval); err != nil {
+				errs <- err
+			}
+		}()
+	}
+
+	if role == "all" || role == "api" {
+		reg, err := cfg.OpenRegistry()
+		if err != nil {
+			return err
+		}
+		// Every read is written to the evidence log before it is served.
+		recorder := &ingest.Local{Registry: reg, Store: evidence, SourceID: "audit-api", Instance: "api-" + contract.NewUUIDv7(time.Now())}
+		srv := &api.Server{DB: database, Evidence: evidence, Recorder: recorder, Log: log}
+		httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		log.Info("the read API is listening", "address", apiLn.Addr().String())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := httpSrv.Serve(apiLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errs <- err
+			}
+		}()
+		stopAPI = func() {
+			shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
+			defer done()
+			httpSrv.Shutdown(shutdown)
+		}
+	}
+
 	select {
 	case <-ctx.Done():
 	case err = <-errs:
 	}
+	stopAPI()
 	stopHTTP()
 	cancel()
 	wg.Wait()
@@ -417,6 +489,153 @@ func emitterCreate(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	fmt.Fprintf(stdout, "emitter_id=%s\ntenant_id=%s\ntoken=%s\n", e.ID, e.Tenant, token)
 	fmt.Fprintln(stderr, "The token is shown once and cannot be recovered.")
+	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// grantCreate issues a read grant. Every grant has a time limit.
+func grantCreate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("grant create", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	grantee := fs.String("grantee", "", "who will read: a person, or service:<name>")
+	ttl := fs.Duration("ttl", 0, "how long the grant lasts, such as 1h; at most 90 days")
+	sources := fs.String("source", "", "limit to these source ids, comma separated (default: any)")
+	classes := fs.String("class", "", "limit to these classes, comma separated (default: any)")
+	from := fs.String("from", "", "limit to events received at or after this time")
+	to := fs.String("to", "", "limit to events received before this time")
+	staff := fs.Bool("staff", false, "the grantee is the service's own staff; every use is shown to the tenant")
+	reason := fs.String("reason", "", "why the access is needed; required for staff")
+	by := fs.String("granted-by", envOr("USER", "operator"), "who is giving the grant")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" || *grantee == "" || *ttl == 0 {
+		return &usageError{"grant create needs --tenant, --grantee and --ttl"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	kind := access.KindRead
+	if *staff {
+		kind = access.KindStaff
+	}
+	g, token, err := access.Create(ctx, database, access.New{
+		Tenant: t.ID, Grantee: *grantee, Kind: kind, TTL: *ttl, GrantedBy: *by, Reason: *reason,
+		Scope: access.Scope{Sources: splitList(*sources), Classes: splitList(*classes), From: *from, To: *to},
+	}, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "grant_id=%s\ntenant_id=%s\nkind=%s\nexpires_at=%s\ntoken=%s\n", g.ID, g.Tenant, g.Kind, g.ExpiresAt, token)
+	fmt.Fprintln(stderr, "The token is shown once and cannot be recovered.")
+	return nil
+}
+
+func grantList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("grant list", stderr, &cfg)
+	tenant := fs.String("tenant", "", "tenant id or name")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"grant list needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	grants, err := access.List(ctx, database, t.ID)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, g := range grants {
+		state := "active"
+		if err := g.Check(now); err != nil {
+			state = err.Error()
+		}
+		scope, _ := json.Marshal(g.Scope)
+		fmt.Fprintf(stdout, "%s  %s  %s  until %s  scope %s  [%s]\n", g.ID, g.Kind, g.Grantee, g.ExpiresAt, scope, state)
+	}
+	fmt.Fprintf(stdout, "%d grants\n", len(grants))
+	return nil
+}
+
+func grantRevoke(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("grant revoke", stderr, &cfg)
+	id := fs.String("id", "", "grant id")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *id == "" {
+		return &usageError{"grant revoke needs --id"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := access.Revoke(ctx, database, *id, time.Now()); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "revoked %s\n", *id)
+	return nil
+}
+
+// rebuild empties a tenant's index and refills it from the evidence log.
+// The index is a view: nothing is lost by dropping it.
+func rebuild(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var cfg app.Config
+	fs := newFlags("rebuild", stderr, &cfg)
+	tenant := fs.String("tenant", os.Getenv("TRUSTGRAPH_TENANT"), "tenant id or name [TRUSTGRAPH_TENANT]")
+	if err := parse(fs, args, &cfg); err != nil {
+		return err
+	}
+	if *tenant == "" {
+		return &usageError{"rebuild needs --tenant"}
+	}
+	database, err := cfg.OpenDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	evidence, err := cfg.OpenEvidence(ctx)
+	if err != nil {
+		return err
+	}
+	t, err := control.FindTenant(ctx, database, *tenant)
+	if err != nil {
+		return err
+	}
+	ix := &view.Indexer{Evidence: evidence, DB: database, Log: slog.New(slog.NewTextHandler(stderr, nil))}
+	n, err := ix.Rebuild(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "index rebuilt for tenant %s from %d checkpoints\n", t.ID, n)
 	return nil
 }
 

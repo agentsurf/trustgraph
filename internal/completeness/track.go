@@ -32,6 +32,8 @@ func Track(ctx context.Context, tx *db.Tx, tenant string, ev map[string]any) err
 	id, _ := ev[contract.FieldID].(string)
 	source, _ := ev[contract.FieldSourceID].(string)
 	receipt, _ := ev[contract.FieldReceiptTime].(string)
+	// Compared as text below, so it must sort in time order.
+	receipt = contract.SortableTime(receipt)
 	if instance == "" || class == "" || seq < 1 {
 		return nil
 	}

@@ -38,7 +38,7 @@ For a guided run with both, a clean start and a teardown, use the lab in `deploy
 | `--anchor`, `TRUSTGRAPH_ANCHOR` | A local directory | A bucket the customer owns |
 | `--keys-dir`, `TRUSTGRAPH_KEYS_DIR` | In the data directory | A directory only the sealer can read |
 
-In production run `auditd ingest` and `auditd sealer` as separate processes. Ingest depends on the evidence store alone: it keeps accepting events, and can restart, while the database is down.
+In production run `auditd ingest`, `auditd sealer`, `auditd worker` and `auditd api` as separate processes. Ingest depends on the evidence store alone: it keeps accepting events, and can restart, while the database is down.
 
 ## Working in the repository
 
@@ -55,11 +55,11 @@ make bundle    # the lab bundle for outside testers, in dist/
 | Path | Holds |
 | --- | --- |
 | `registry/` | Class definitions, one YAML file per class. Built into the binary |
-| `docs/spec/` | The frozen contracts and the hash test vectors |
+| `docs/spec/` | The frozen contracts, the hash test vectors and the read API description (`openapi.yaml`) |
 | `migrations/` | The database schema, for SQLite and PostgreSQL |
 | `cmd/` | `auditd`, `audit-verify`, `audit-sample`, `audit-lint`, `audit-gen` |
 | `collector/` | The audit collector: its components, build manifest and configurations |
-| `internal/` | Contract, registry, object store, segments, ingest, sealer, verifier |
+| `internal/` | Contract, registry, object store, segments, ingest, sealer, completeness, index, read grants, read API, verifier |
 | `sdk/` | Python, TypeScript and Go SDKs: class constructors and the emitter |
 | `deploy/lab/` | The lab: one binary and a few scripts |
 | `test/acceptance/` | Human test checklists, one per stage |
@@ -73,7 +73,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | 1 | Ingest, evidence log, sealer, verifier | Done |
 | 2 | Collector distribution, Python and TypeScript SDKs | Done |
 | 3 | Completeness accounting, fault suite | Done |
-| 4 | Hot index, audited reads, export | |
+| 4 | Hot index, audited reads, export | Done |
 | 5 | Agent pack, first chain | |
 | 6 | Identity, pull connectors | |
 | 7 | Coverage, time, attestation pack | |

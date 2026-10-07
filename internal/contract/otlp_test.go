@@ -123,3 +123,20 @@ func TestOTLPRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestSortableTime(t *testing.T) {
+	// As the contract writes them, these do not sort as text; made sortable, they do.
+	inOrder := []string{"2026-10-06T14:02:00Z", "2026-10-06T14:02:00.000000001Z", "2026-10-06T14:02:00.25Z", "2026-10-06T14:02:00.5Z", "2026-10-06T14:02:01Z"}
+	for i := 1; i < len(inOrder); i++ {
+		a, b := SortableTime(inOrder[i-1]), SortableTime(inOrder[i])
+		if !(a < b) || len(a) != 30 || !IsTimestamp(a) {
+			t.Fatalf("%s then %s", a, b)
+		}
+	}
+	if inOrder[0] < inOrder[2] {
+		t.Fatal("the test no longer shows why sortable times are needed")
+	}
+	if SortableTime("not a time") != "not a time" {
+		t.Fatal("an unparseable value should pass through")
+	}
+}

@@ -40,6 +40,7 @@ LINES_DIR="$DATA_DIR/lines"
 
 export TRUSTGRAPH_DATA_DIR="$DATA_DIR"
 export TRUSTGRAPH_LISTEN="$LAB_LISTEN"
+export TRUSTGRAPH_API_LISTEN="$LAB_API"
 export TRUSTGRAPH_ENDPOINT="http://$LAB_LISTEN"
 export TRUSTGRAPH_COLLECTOR="http://$LAB_COLLECTOR"
 export TRUSTGRAPH_SETTLE="$LAB_SETTLE"
@@ -54,7 +55,10 @@ fail() { printf 'FAIL  %s\n' "$*" >&2; }
 # addr_in_use <host:port>
 addr_in_use() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
 
-healthy() { curl --silent --fail --max-time 2 "$TRUSTGRAPH_ENDPOINT/healthz" >/dev/null 2>&1; }
+healthy() {
+  curl --silent --fail --max-time 2 "$TRUSTGRAPH_ENDPOINT/healthz" >/dev/null 2>&1 &&
+    curl --silent --fail --max-time 2 "http://$LAB_API/healthz" >/dev/null 2>&1
+}
 
 pid_file() { printf '%s/%s.pid' "$RUN_DIR" "$1"; }
 log_file() { printf '%s/%s.log' "$LOG_DIR" "$1"; }
@@ -76,6 +80,10 @@ start_ingest() {
   fi
   if addr_in_use "$LAB_LISTEN"; then
     fail "$LAB_LISTEN is already in use; change LAB_LISTEN in .env"
+    return 1
+  fi
+  if addr_in_use "$LAB_API"; then
+    fail "$LAB_API is already in use; change LAB_API in .env"
     return 1
   fi
   mkdir -p "$RUN_DIR" "$LOG_DIR"

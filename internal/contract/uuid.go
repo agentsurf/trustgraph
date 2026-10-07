@@ -38,3 +38,17 @@ func UUIDv7Time(id string) (time.Time, error) {
 // FormatTime writes a time the way the contract requires: RFC 3339, UTC,
 // ending in Z.
 func FormatTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.999999999Z") }
+
+// SortableTime rewrites a contract timestamp with exactly nine fractional
+// digits, so that timestamps compare as text in time order. Views use it for
+// the columns they sort and filter on; the event itself is never changed.
+func SortableTime(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
+	}
+	return FormatSortable(t)
+}
+
+// FormatSortable writes a time in the form SortableTime produces.
+func FormatSortable(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }

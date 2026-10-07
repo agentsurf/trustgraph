@@ -218,13 +218,15 @@ Stopping the database while ingest keeps accepting cannot be shown in the lab, b
 
 **Human test**
 
-1. Look up events by principal: `curl -H "Authorization: Bearer $TOKEN" "$API/v1/events?principal=alice&from=...&to=..."`. *Expect:* the events sent in earlier stages, each with source class and segment position.
+*(Amended 2026-10-07 for the lab as built. The exact commands are in `test/acceptance/stage-4.md`.)*
+
+1. Look up events by principal: `curl -H "Authorization: Bearer $TOKEN" "$API/v1/events?principal=..."`. *Expect:* the events sent earlier, each with source class and segment position.
 2. Query the `audit.query` class. *Expect:* your own query from step 1 is there, with who asked, the scope and the grant.
 3. Use the short-lived token from the seed output after it expires. *Expect:* refused, with a reason that names expiry.
 4. Use the service-team token to ask for another service's events. *Expect:* refused as out of scope. The refusal is itself recorded.
 5. Use the second tenant's token to ask for `$TENANT` data. *Expect:* nothing returned and no hint that the data exists.
-6. Stop the collector that the API emits through, then run a query. *Expect:* the query is refused, because the read cannot be recorded.
-7. Save the output of three queries. Run `auditd worker rebuild --tenant $TENANT`. Run the same queries. *Expect:* byte-identical output.
+6. Make the evidence log unwritable, then run a query. *Expect:* the query is refused, because the read cannot be recorded.
+7. Save the output of three queries. Run `auditd rebuild --tenant $TENANT`. Run the same queries. *Expect:* the same events, byte for byte.
 8. Run a query with the staff token. Then, as the tenant, query `audit.staff_access`. *Expect:* the staff read is visible to the tenant without asking anyone.
 9. Export a day of events with proofs and run `audit-verify --export file`. *Expect:* pass.
 
@@ -440,7 +442,7 @@ deploy/lab/
   .env.example            port, data directory, lab timings
   preflight.sh            checks the machine
   up.sh  down.sh          start with a health check; stop and remove all data
-  seed.sh                 tenants, credentials and the collector's key; writes lab.env
+  seed.sh                 tenants, credentials, read grants and the collector's key; writes lab.env
   ctl.sh                  start, stop or kill ingest or the collector
   fault-suite.sh          the stage 3 suite: a load, a fault, and the accounting check
   smoke.sh                end-to-end check, under two minutes
@@ -474,7 +476,7 @@ test/acceptance/
 | --- | --- |
 | Operating system | macOS or Linux, on the architecture the bundle was built for |
 | Disk | 1 GB free |
-| Free ports | Two, set in `.env` (defaults 4318 for the collector, 4319 for ingest) |
+| Free ports | Three, set in `.env` (defaults 4318 for the collector, 4319 for ingest, 4320 for the read API) |
 | Network | None |
 | Tools | `bash`, `curl`, `tar`. Nothing else |
 

@@ -19,6 +19,7 @@ left=""
 [ -e "$LAB_ENV_OUT" ] && left="$left $LAB_ENV_OUT"
 if addr_in_use "$LAB_LISTEN"; then left="$left $LAB_LISTEN"; fi
 if addr_in_use "$LAB_COLLECTOR"; then left="$left $LAB_COLLECTOR"; fi
+if addr_in_use "$LAB_API"; then left="$left $LAB_API"; fi
 if [ -n "$left" ]; then
   fail "still present:$left"
   exit 1

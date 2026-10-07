@@ -298,7 +298,7 @@ where e.asserted_at <= :t
 1. `auditd worker`: cursor over sealed segments into `events_idx`. `rebuild` command.
 2. `auditd api`: point lookups by principal, resource, class and time.
 3. Read grants: scoped, time-boxed, self-expiring.
-4. Every query emits `audit.query` through the SDK as a fail-closed class before results are returned.
+4. Every query emits `audit.query` as a fail-closed class before results are returned. *(Amended at stage 4: the API writes the record straight to the evidence log and waits for the write, with no SDK or collector in between. The promise is the same, an unrecorded read is not served, and the API then depends only on the store it already reads proofs from.)*
 5. Staff access path with `audit.staff_access` events written to the tenant's log.
 6. Export of events and proofs.
 

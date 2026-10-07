@@ -91,3 +91,72 @@ func ChainRoot(previous, treeRoot Hash, segmentKey string) Hash {
 	h.Sum(out[:0])
 	return out
 }
+
+// InclusionProof returns the audit path for leaf index (from 0) in a tree of
+// the given leaves, as RFC 6962 defines it: the sibling hashes from the leaf
+// up to the root. With the leaf it is enough to recompute the root.
+func InclusionProof(leaves []Hash, index int) ([]Hash, error) {
+	if index < 0 || index >= len(leaves) {
+		return nil, errors.New("leaf index is outside the tree")
+	}
+	return path(leaves, index), nil
+}
+
+func path(leaves []Hash, index int) []Hash {
+	if len(leaves) == 1 {
+		return nil
+	}
+	k := 1
+	for k*2 < len(leaves) {
+		k *= 2
+	}
+	if index < k {
+		return append(path(leaves[:k], index), subtree(leaves[k:]))
+	}
+	return append(path(leaves[k:], index-k), subtree(leaves[:k]))
+}
+
+// RootFromProof recomputes the tree root from one leaf, its index, the tree
+// size and its audit path. It fails if the path does not fit the tree.
+func RootFromProof(leaf Hash, index, size int, proof []Hash) (Hash, error) {
+	if index < 0 || size < 1 || index >= size {
+		return Hash{}, errors.New("leaf index is outside the tree")
+	}
+	root, rest, err := climb(leaf, index, size, proof)
+	if err != nil {
+		return Hash{}, err
+	}
+	if len(rest) != 0 {
+		return Hash{}, errors.New("inclusion proof is longer than the tree is deep")
+	}
+	return root, nil
+}
+
+// climb mirrors path: it consumes the proof from the leaf upwards.
+func climb(leaf Hash, index, size int, proof []Hash) (Hash, []Hash, error) {
+	if size == 1 {
+		return leaf, proof, nil
+	}
+	k := 1
+	for k*2 < size {
+		k *= 2
+	}
+	var sub Hash
+	var rest []Hash
+	var err error
+	if index < k {
+		sub, rest, err = climb(leaf, index, k, proof)
+	} else {
+		sub, rest, err = climb(leaf, index-k, size-k, proof)
+	}
+	if err != nil {
+		return Hash{}, nil, err
+	}
+	if len(rest) == 0 {
+		return Hash{}, nil, errors.New("inclusion proof is shorter than the tree is deep")
+	}
+	if index < k {
+		return nodeHash(sub, rest[0]), rest[1:], nil
+	}
+	return nodeHash(rest[0], sub), rest[1:], nil
+}

@@ -142,7 +142,7 @@ func subtract(gap Range, explained []Explained) []Range {
 // Evaluate brings the holes and findings of one tenant up to date, and
 // returns the report. The sealer calls it after each pass.
 func Evaluate(ctx context.Context, tx *db.Tx, tenant string, o Options) (*Result, error) {
-	now := contract.FormatTime(o.Now)
+	now := contract.FormatSortable(o.Now) // compared as text with stored times
 	res := &Result{}
 	// write runs a statement unless the evaluation is read-only.
 	write := func(query string, args ...any) error {

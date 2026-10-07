@@ -17,6 +17,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/objstore"
 	"github.com/agentsurf/trustgraph/internal/seal"
 	"github.com/agentsurf/trustgraph/internal/verify"
+	"github.com/agentsurf/trustgraph/internal/view"
 )
 
 // Clock is a clock a test moves by hand.
@@ -147,4 +148,18 @@ func (f *FailingStore) Put(ctx context.Context, key string, data []byte) error {
 		return context.DeadlineExceeded
 	}
 	return f.Store.Put(ctx, key, data)
+}
+
+// Index brings the tenant's hot index up to the latest checkpoint.
+func (e *Env) Index(t testing.TB) {
+	t.Helper()
+	ix := &view.Indexer{Evidence: e.Evidence, DB: e.DB, Log: Log()}
+	if _, err := ix.IndexTenant(context.Background(), e.Tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Indexer returns an indexer over the environment.
+func (e *Env) Indexer() *view.Indexer {
+	return &view.Indexer{Evidence: e.Evidence, DB: e.DB, Log: Log()}
 }

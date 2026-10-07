@@ -61,6 +61,28 @@ step "an unregistered class is refused with a reason" "is not a registered class
 step "the refusal is recorded and sealed" "verification passed" sealed_at_least $((before + 20))
 step "a wrong credential is refused" "401" env TRUSTGRAPH_TOKEN=tge_wrong "$LAB_BIN/audit-sample" send --direct --count 1
 
+# The read API: a lookup is served, it was itself recorded, and a read with
+# no grant is refused.
+lookup() { curl --silent --max-time 5 -H "Authorization: Bearer $TOKEN" "$API/v1/events?$1"; }
+indexed() {
+  for _ in $(seq 1 100); do
+    if lookup "class=sample.action&limit=1" | grep -q '"count":1'; then lookup "class=sample.action&limit=1"; return 0; fi
+    sleep 0.2
+  done
+  lookup "class=sample.action&limit=1"
+  return 1
+}
+recorded() {
+  for _ in $(seq 1 100); do
+    if lookup "class=audit.query&limit=1" | grep -q '"count":1'; then echo "the read was recorded"; return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+step "a lookup through the read API is served" '"class":"sample.action"' indexed
+step "the lookup is itself in the tenant's log" "the read was recorded" recorded
+step "a read with no grant is refused" '"reason":"no_grant"' curl --silent --max-time 5 "$API/v1/events"
+
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."
   exit 1

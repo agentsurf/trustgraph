@@ -1,0 +1,189 @@
+openapi: 3.0.3
+info:
+  title: Audit service read API
+  version: "1"
+  description: >
+    Reads of the audit log. Every request needs a read grant, sent as a bearer
+    token. A grant is scoped and time-boxed and expires on its own. Every
+    request, served or refused, is recorded in the tenant's own log as an
+    audit.query event before any result is returned. If that record cannot be
+    kept, the read is not served.
+servers:
+  - url: http://127.0.0.1:8080
+security:
+  - readGrant: []
+components:
+  securitySchemes:
+    readGrant:
+      type: http
+      scheme: bearer
+      description: The token printed once by "auditd grant create".
+  parameters:
+    principal:
+      name: principal
+      in: query
+      schema: {type: string}
+      description: An actor anywhere in the event's chain, exactly as the source wrote it.
+    resource:
+      name: resource
+      in: query
+      schema: {type: string}
+      description: The thing acted on, exactly as the source wrote it.
+    class:
+      name: class
+      in: query
+      schema: {type: string}
+    source:
+      name: source
+      in: query
+      schema: {type: string}
+      description: The emitting system's source id.
+    from:
+      name: from
+      in: query
+      schema: {type: string, format: date-time}
+      description: Events received at or after this time. RFC 3339, UTC, ending in Z.
+    to:
+      name: to
+      in: query
+      schema: {type: string, format: date-time}
+      description: Events received before this time.
+  schemas:
+    Error:
+      type: object
+      required: [error, reason]
+      properties:
+        error: {type: string, description: What happened, in a sentence.}
+        reason:
+          type: string
+          enum: [no_grant, expired, revoked, not_yet_valid, out_of_scope, not_recorded, bad_request, not_found, unavailable, internal]
+    Event:
+      type: object
+      description: >
+        The event as sealed (see docs/spec/core-contract.md), with its position
+        in the evidence log: ingest_seq, segment and leaf_hash.
+      additionalProperties: true
+    Proof:
+      type: object
+      required: [segment, line, tree_size, path, checkpoint_seq]
+      properties:
+        segment: {type: string}
+        line: {type: integer, description: The event's line in the segment, from 1.}
+        tree_size: {type: integer}
+        path: {type: array, items: {type: string}, description: "Sibling hashes from the leaf to the root, in hex (RFC 6962)."}
+        checkpoint_seq: {type: integer}
+  responses:
+    Refused:
+      description: The read was refused. It was still recorded when the grant named a tenant.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+paths:
+  /v1/events:
+    get:
+      summary: Look events up by principal, resource, class, source and receipt time
+      description: >
+        Events come back in the order they were sealed. A filter left out is
+        limited to what the grant allows; a filter that names something
+        outside the grant is refused with reason out_of_scope.
+      parameters:
+        - {$ref: "#/components/parameters/principal"}
+        - {$ref: "#/components/parameters/resource"}
+        - {$ref: "#/components/parameters/class"}
+        - {$ref: "#/components/parameters/source"}
+        - {$ref: "#/components/parameters/from"}
+        - {$ref: "#/components/parameters/to"}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+        - name: cursor
+          in: query
+          schema: {type: string}
+          description: The "next" value of the previous page.
+      responses:
+        "200":
+          description: The matching events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, events, watermark]
+                properties:
+                  count: {type: integer}
+                  events: {type: array, items: {$ref: "#/components/schemas/Event"}}
+                  next: {type: string, description: Present when there are more.}
+                  watermark:
+                    type: object
+                    description: How far the index has read. The answer is as of this checkpoint.
+                    properties:
+                      checkpoint_seq: {type: integer}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/events/{id}:
+    get:
+      summary: One event by id, with its inclusion proof on request
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: proof
+          in: query
+          schema: {type: string, enum: ["1"]}
+      responses:
+        "200":
+          description: The event. With proof=1, also its exact line, its proof and the signed checkpoint.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event]
+                properties:
+                  event: {$ref: "#/components/schemas/Event"}
+                  line: {type: string, description: The event exactly as sealed. Its hash is the leaf.}
+                  proof: {$ref: "#/components/schemas/Proof"}
+                  checkpoint: {type: string, description: The signed checkpoint file.}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "404":
+          description: No such event within this grant. The answer is the same whether the event does not exist or is outside the grant.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /v1/export:
+    get:
+      summary: Export matching events as lines of JSON, with proofs
+      description: >
+        The first line is a header, the last an end line with the event count.
+        With proofs, each event line carries its proof and each signed
+        checkpoint appears once before its first use. Check the file with
+        "audit-verify --export". The export is recorded as audit.export.
+      parameters:
+        - {$ref: "#/components/parameters/principal"}
+        - {$ref: "#/components/parameters/resource"}
+        - {$ref: "#/components/parameters/class"}
+        - {$ref: "#/components/parameters/source"}
+        - {$ref: "#/components/parameters/from"}
+        - {$ref: "#/components/parameters/to"}
+        - name: proofs
+          in: query
+          schema: {type: string, enum: ["0", "1"], default: "1"}
+      responses:
+        "200":
+          description: The export.
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        "400": {$ref: "#/components/responses/Refused"}
+        "401": {$ref: "#/components/responses/Refused"}
+        "403": {$ref: "#/components/responses/Refused"}
+        "503": {$ref: "#/components/responses/Refused"}
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200": {description: ok}

@@ -7,6 +7,7 @@ say "lab version   ${LAB_VERSION:-unknown}"
 say "data          $DATA_DIR"
 say "ingest        $TRUSTGRAPH_ENDPOINT"
 say "collector     $TRUSTGRAPH_COLLECTOR"
+say "read API      http://$LAB_API"
 say "lab timings   settle $LAB_SETTLE, seal every $LAB_SEAL_INTERVAL (compressed for testing)"
 
 if [ ! -x "$LAB_BIN/auditd" ] || [ ! -x "$LAB_BIN/auditcol" ]; then

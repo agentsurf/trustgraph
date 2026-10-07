@@ -166,3 +166,62 @@ func TestHashTree(t *testing.T) {
 		}
 	}
 }
+
+func TestInclusionProofs(t *testing.T) {
+	for size := 1; size <= 33; size++ {
+		leaves := make([]Hash, size)
+		for i := range leaves {
+			leaves[i] = LeafHash([]byte{byte(i), byte(size)})
+		}
+		root, _ := TreeRoot(leaves)
+		for i := range leaves {
+			proof, err := InclusionProof(leaves, i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := RootFromProof(leaves[i], i, size, proof)
+			if err != nil || got != root {
+				t.Fatalf("size %d leaf %d: root does not match (%v)", size, i, err)
+			}
+			// A proof is short: about log2 of the tree size.
+			if len(proof) > 6 {
+				t.Fatalf("size %d leaf %d: proof has %d hashes", size, i, len(proof))
+			}
+			// The wrong leaf, the wrong position, or a changed path gives a
+			// different root or an error, never the right root.
+			other := LeafHash([]byte("other"))
+			if r, err := RootFromProof(other, i, size, proof); err == nil && r == root {
+				t.Fatalf("size %d leaf %d: another leaf proved", size, i)
+			}
+			if size > 1 {
+				j := (i + 1) % size
+				if r, err := RootFromProof(leaves[i], j, size, proof); err == nil && r == root {
+					t.Fatalf("size %d: leaf %d proved at position %d", size, i, j)
+				}
+				bad := append([]Hash{}, proof...)
+				bad[0][0] ^= 1
+				if r, err := RootFromProof(leaves[i], i, size, bad); err == nil && r == root {
+					t.Fatalf("size %d leaf %d: a changed path proved", size, i)
+				}
+				if _, err := RootFromProof(leaves[i], i, size, proof[:len(proof)-1]); err == nil {
+					t.Fatalf("size %d leaf %d: a short proof was accepted", size, i)
+				}
+			}
+			if _, err := RootFromProof(leaves[i], i, size, append(append([]Hash{}, proof...), other)); err == nil {
+				t.Fatalf("size %d leaf %d: a long proof was accepted", size, i)
+			}
+		}
+	}
+	leaves := []Hash{LeafHash([]byte("a"))}
+	for _, bad := range []int{-1, 1} {
+		if _, err := InclusionProof(leaves, bad); err == nil {
+			t.Errorf("index %d accepted", bad)
+		}
+		if _, err := RootFromProof(leaves[0], bad, 1, nil); err == nil {
+			t.Errorf("index %d accepted", bad)
+		}
+	}
+	if _, err := RootFromProof(leaves[0], 0, 0, nil); err == nil {
+		t.Error("an empty tree proved something")
+	}
+}

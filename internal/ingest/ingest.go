@@ -207,11 +207,7 @@ func (s *Server) accept(ctx context.Context, emitter control.Emitter, req *collo
 	}
 	byRetention := map[string][][]byte{}
 	add := func(ev map[string]any, cls *registry.Class) error {
-		ev[contract.FieldSourceClass] = "observed"
-		ev[contract.FieldRetentionClass] = cls.RetentionClass
-		ev[contract.FieldFailClosed] = cls.FailClosed
-		ev[contract.FieldReceiptTime] = receipt
-		line, err := contract.Canonicalize(ev)
+		line, err := stampLine(ev, cls, receipt)
 		if err != nil {
 			return err
 		}
@@ -276,9 +272,16 @@ func (s *Server) accept(ctx context.Context, emitter control.Emitter, req *collo
 		}
 	}
 
-	// One segment per retention class. All must be stored before anything is
-	// acknowledged; a resend after a partial write is absorbed by the
-	// sealer, which drops duplicates by event id.
+	if err := writeSegments(ctx, s.Store, emitter.Tenant, byRetention, s.now); err != nil {
+		return 0, 0, nil, err
+	}
+	return accepted, rejected, reasons, nil
+}
+
+// writeSegments stores one segment per retention class. All must be stored
+// before anything is acknowledged; a resend after a partial write is
+// absorbed by the sealer, which drops duplicates by event id.
+func writeSegments(ctx context.Context, store objstore.Store, tenant string, byRetention map[string][][]byte, now func() time.Time) error {
 	for _, rc := range contract.RetentionClasses {
 		lines := byRetention[rc]
 		if len(lines) == 0 {
@@ -286,17 +289,26 @@ func (s *Server) accept(ctx context.Context, emitter control.Emitter, req *collo
 		}
 		data, err := segment.Encode(lines)
 		if err != nil {
-			return 0, 0, nil, err
+			return err
 		}
-		key, err := segment.Key(emitter.Tenant, rc, contract.NewUUIDv7(s.now()))
+		key, err := segment.Key(tenant, rc, contract.NewUUIDv7(now()))
 		if err != nil {
-			return 0, 0, nil, err
+			return err
 		}
-		if err := s.Store.Put(ctx, key, data); err != nil {
-			return 0, 0, nil, fmt.Errorf("writing segment %s: %w", key, err)
+		if err := store.Put(ctx, key, data); err != nil {
+			return fmt.Errorf("writing segment %s: %w", key, err)
 		}
 	}
-	return accepted, rejected, reasons, nil
+	return nil
+}
+
+// stampLine adds what ingest stamps and returns the event as a segment line.
+func stampLine(ev map[string]any, cls *registry.Class, receipt string) ([]byte, error) {
+	ev[contract.FieldSourceClass] = "observed"
+	ev[contract.FieldRetentionClass] = cls.RetentionClass
+	ev[contract.FieldFailClosed] = cls.FailClosed
+	ev[contract.FieldReceiptTime] = receipt
+	return contract.Canonicalize(ev)
 }
 
 // refusalEvent builds the audit.refusal record that explains the sequence

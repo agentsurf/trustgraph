@@ -71,6 +71,7 @@ type lab struct {
 	procs   []*exec.Cmd
 	logs    map[string]*logBuffer
 	address string
+	api     string // the read API's address
 }
 
 func newLab(t *testing.T, extraEnv ...string) *lab {
@@ -83,9 +84,17 @@ func newLab(t *testing.T, extraEnv ...string) *lab {
 	}
 	l.address = ln.Addr().String()
 	ln.Close()
+	apiLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.api = apiLn.Addr().String()
+	apiLn.Close()
 	l.env = append(os.Environ(),
 		"TRUSTGRAPH_DATA_DIR="+filepath.Join(dir, "data"),
 		"TRUSTGRAPH_LISTEN="+l.address,
+		"TRUSTGRAPH_API_LISTEN="+l.api,
+		"TRUSTGRAPH_INDEX_INTERVAL=100ms",
 		"TRUSTGRAPH_ENDPOINT=http://"+l.address,
 		"TRUSTGRAPH_SETTLE=300ms",
 		"TRUSTGRAPH_SEAL_INTERVAL=100ms",
@@ -156,7 +165,17 @@ func (l *lab) start(role string) *exec.Cmd {
 		l.t.Fatal(err)
 	}
 	l.procs = append(l.procs, cmd)
-	if role != "sealer" {
+	if role == "api" {
+		l.waitFor("the read API to answer", func() bool {
+			resp, err := http.Get("http://" + l.api + "/healthz")
+			if err != nil {
+				return false
+			}
+			resp.Body.Close()
+			return resp.StatusCode == 200
+		})
+	}
+	if role == "all" || role == "ingest" {
 		l.waitFor("ingest to answer", func() bool {
 			resp, err := http.Get("http://" + l.address + "/healthz")
 			if err != nil {
@@ -404,6 +423,14 @@ func TestCommandErrors(t *testing.T) {
 		{"audit-sample", []string{"lines"}, 2, "lines needs --tenant"},
 		{"auditd", []string{"keygen"}, 2, "needs --out"},
 		{"auditd", []string{"completeness"}, 2, "needs --tenant"},
+		{"auditd", []string{"grant", "create"}, 2, "needs --tenant, --grantee and --ttl"},
+		{"auditd", []string{"grant", "create", "--tenant", "nobody", "--grantee", "x", "--ttl", "1h"}, 1, "not found"},
+		{"auditd", []string{"grant", "list"}, 2, "needs --tenant"},
+		{"auditd", []string{"grant", "revoke"}, 2, "needs --id"},
+		{"auditd", []string{"grant", "revoke", "--id", "nope"}, 1, "not found"},
+		{"auditd", []string{"rebuild"}, 2, "needs --tenant"},
+		{"auditd", []string{"rebuild", "--tenant", "nobody"}, 1, "not found"},
+		{"audit-verify", []string{"--export", "/no/such/file"}, 2, "no such file"},
 		{"auditd", []string{"completeness", "--tenant", "nobody"}, 1, "not found"},
 		{"auditd", []string{"findings"}, 2, "needs --tenant"},
 		{"auditd", []string{"findings", "--tenant", "nobody"}, 1, "not found"},
@@ -438,6 +465,17 @@ func TestCommandErrors(t *testing.T) {
 		t.Fatalf("duplicate tenant: %d %s", code, errOut)
 	}
 	contains(t, l.ok("auditd", "emitter", "revoke", "--id", l.vars["emitter_id"]), "revoked")
+	// A grant must have a time limit, and staff access a reason.
+	for _, bad := range [][]string{
+		{"--tenant", "acme", "--grantee", "x", "--ttl", "2400h"},
+		{"--tenant", "acme", "--grantee", "x", "--ttl", "1h", "--staff"},
+		{"--tenant", "acme", "--grantee", "x", "--ttl", "1h", "--from", "yesterday"},
+	} {
+		if code, _, _ := l.run("auditd", append([]string{"grant", "create"}, bad...)...); code != 1 {
+			t.Errorf("grant create %v: exit %d", bad, code)
+		}
+	}
+	contains(t, l.ok("auditd", "rebuild", "--tenant", "acme"), "from 0 checkpoints")
 	// Reports on a tenant with nothing yet are empty, not errors, in both forms.
 	contains(t, l.ok("auditd", "completeness", "--tenant", "acme"), "0 emitters", "every sequence is complete")
 	contains(t, l.ok("auditd", "findings", "--tenant", "acme"), "0 open findings")

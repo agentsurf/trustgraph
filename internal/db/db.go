@@ -80,10 +80,24 @@ func redact(dsn string) string {
 	return dsn
 }
 
+// schemaLock is the PostgreSQL advisory lock that serialises schema setup,
+// so that several roles starting at once do not change the schema together.
+const schemaLock = 7421995301
+
 func (d *DB) migrate(ctx context.Context) error {
 	dialect := goose.DialectSQLite3
 	if d.Dialect == Postgres {
 		dialect = goose.DialectPostgres
+		// A session lock, held on one connection for the whole setup.
+		conn, err := d.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, `select pg_advisory_lock($1)`, schemaLock); err != nil {
+			return fmt.Errorf("schema lock: %w", err)
+		}
+		defer conn.ExecContext(context.Background(), `select pg_advisory_unlock($1)`, schemaLock)
 	}
 	p, err := goose.NewProvider(dialect, d.DB, migrations.FS)
 	if err != nil {
@@ -103,6 +117,15 @@ func (d *DB) migrate(ctx context.Context) error {
 // which Tx sets. It is safe to run again.
 func (d *DB) rowLevelSecurity(ctx context.Context) error {
 	for _, table := range migrations.TenantTables {
+		// Already in place: change nothing, so a start takes no schema locks.
+		var have int
+		if err := d.QueryRowContext(ctx, `select count(*) from pg_policies p join pg_class c on c.relname = p.tablename
+			where p.schemaname = current_schema() and p.tablename = $1 and p.policyname = 'tenant_isolation' and c.relrowsecurity and c.relforcerowsecurity`, table).Scan(&have); err != nil {
+			return fmt.Errorf("row-level security on %s: %w", table, err)
+		}
+		if have > 0 {
+			continue
+		}
 		stmts := []string{
 			fmt.Sprintf(`alter table %s enable row level security`, table),
 			fmt.Sprintf(`alter table %s force row level security`, table),

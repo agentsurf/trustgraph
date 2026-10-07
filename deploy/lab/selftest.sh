@@ -8,12 +8,14 @@ work="$(mktemp -d)"
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 port="$(free_port)"
 collector_port="$(free_port)"
+api_port="$(free_port)"
 
 export LAB_ENV_FILE="$work/lab-settings.env"
 export LAB_RUN_DIR="$work/run" LAB_LOG_DIR="$work/logs" LAB_ENV_OUT="$work/lab.env"
 sed -e "s|^LAB_DATA_DIR=.*|LAB_DATA_DIR=$work/data|" \
     -e "s|^LAB_LISTEN=.*|LAB_LISTEN=127.0.0.1:$port|" \
     -e "s|^LAB_COLLECTOR=.*|LAB_COLLECTOR=127.0.0.1:$collector_port|" \
+    -e "s|^LAB_API=.*|LAB_API=127.0.0.1:$api_port|" \
     -e "s|^LAB_CREDENTIAL_REFRESH=.*|LAB_CREDENTIAL_REFRESH=200ms|" \
     -e "s|^LAB_GRACE=.*|LAB_GRACE=2s|" \
     -e "s|^LAB_SILENT_AFTER=.*|LAB_SILENT_AFTER=2s|" \

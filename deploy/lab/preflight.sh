@@ -23,7 +23,7 @@ if command -v curl >/dev/null 2>&1; then ok "curl is installed"; else bad "curl 
 if running_pid ingest >/dev/null || running_pid collector >/dev/null; then
   bad "the lab is already running. Run down.sh first."
 else
-  for pair in "ingest:$LAB_LISTEN:LAB_LISTEN" "the collector:$LAB_COLLECTOR:LAB_COLLECTOR"; do
+  for pair in "ingest:$LAB_LISTEN:LAB_LISTEN" "the collector:$LAB_COLLECTOR:LAB_COLLECTOR" "the read API:$LAB_API:LAB_API"; do
     name="${pair%%:*}"; rest="${pair#*:}"; addr="${rest%:*}"; setting="${rest##*:}"
     if addr_in_use "$addr"; then
       bad "$addr, for $name, is already in use; change $setting in .env"
