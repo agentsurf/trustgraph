@@ -40,9 +40,9 @@ test("values canonical JSON cannot hold", () => {
 
 test("one constructor per class", () => {
   const built = new Set(drafts().map((d) => d.eventClass));
-  assert.equal(built.size, 28);
+  assert.equal(built.size, 29);
   const constructors = Object.entries(audit)
-    .filter(([name, value]) => typeof value === "function" && /^(audit|emitter|resolution|source|record|sample|agent|policy|approval|iam)[A-Z]/.test(name))
+    .filter(([name, value]) => typeof value === "function" && /^(audit|emitter|resolution|source|record|order|sample|agent|policy|approval|iam)[A-Z]/.test(name))
     .map(([name]) => name);
   assert.equal(constructors.length, built.size);
   for (const fn of constructors) {

@@ -52,6 +52,7 @@ def drafts() -> list[Draft]:
             change_id="chg-1", actor="crm-helper",
         ),
         classes.sample_metric(principal=WHO, outcome="succeeded", name="latency_ms", value=12.5),
+        classes.order_placed(principal=WHO, outcome="succeeded", order_id="ord-1", amount=42.5, currency="EUR"),
         classes.sample_action(principal=WHO, outcome="succeeded", operation="transfer", amount=12.5),
         classes.sample_view(principal=WHO, outcome="succeeded", page="/home"),
         classes.agent_identity_registered(

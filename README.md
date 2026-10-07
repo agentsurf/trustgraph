@@ -27,6 +27,8 @@ export TRUSTGRAPH_TENANT=<tenant_id> TRUSTGRAPH_TOKEN=<token>
 
 That posts straight to ingest. A real service uses an SDK, which hands each event to the local collector; see `collector/README.md`.
 
+**New here?** `docs/deploy-and-integrate.md` walks through deploying the service from nothing and auditing your own service, with working samples in `examples/`.
+
 For a guided run with both, a clean start and a teardown, use the lab in `deploy/lab/`: `preflight.sh`, `up.sh`, `seed.sh`, `smoke.sh`, `down.sh`.
 
 **Production settings.** Each is a flag and an environment variable.
@@ -62,6 +64,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | `internal/` | Contract, registry, object store, segments, ingest, sealer, completeness, index, edges and chains, identity resolution, pull connectors, coverage, evidence packs, packs, read grants, read API, verifier |
 | `sdk/` | Python, TypeScript and Go SDKs: class constructors and the emitter |
 | `deploy/lab/` | The lab: one binary and a few scripts |
+| `examples/` | A small order service in Python, Node and Go that audits what it does |
 | `test/acceptance/` | Human test checklists, one per stage |
 | `test/e2e/` | Tests that run the built binaries as separate processes |
 

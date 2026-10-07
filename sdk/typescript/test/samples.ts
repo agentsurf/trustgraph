@@ -49,6 +49,7 @@ export function drafts(): Draft[] {
       change_id: "chg-1", actor: "crm-helper",
     }),
     audit.sampleMetric({ principal: WHO, outcome: "succeeded", name: "latency_ms", value: 12.5 }),
+    audit.orderPlaced({ principal: WHO, outcome: "succeeded", order_id: "ord-1", amount: 42.5, currency: "EUR" }),
     audit.sampleAction({ principal: WHO, outcome: "succeeded", operation: "transfer", amount: 12.5 }),
     audit.sampleView({ principal: WHO, outcome: "succeeded", page: "/home" }),
     audit.agentIdentityRegistered({

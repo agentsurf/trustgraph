@@ -1,0 +1,14 @@
+class: order.placed
+version: 1
+owner: examples
+description: A customer order was accepted. The sample class used by the integration guide and the services in examples/.
+retention_class: control
+fail_closed: true
+sampling: none
+ocsf: null
+extension:
+  order_id:       {type: string, required: true}
+  amount:         {type: number, required: true}
+  currency:       {type: string, required: true}
+  customer_email: {type: string, description: "Who the order is for. Encrypted at the collector"}
+sensitive: [customer_email]

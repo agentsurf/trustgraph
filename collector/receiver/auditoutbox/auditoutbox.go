@@ -56,11 +56,13 @@ type Config struct {
 var tableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*$`)
 
 func (c *Config) Validate() error {
+	if c.DSN == "" {
+		// No outbox configured: the receiver stays idle.
+		return nil
+	}
 	switch {
 	case c.Driver != "sqlite" && c.Driver != "pgx":
 		return errors.New("driver must be sqlite or pgx")
-	case c.DSN == "":
-		return errors.New("dsn is required: the service's database")
 	case !tableRe.MatchString(c.Table):
 		return errors.New("table must be a plain table name")
 	case c.Instance == "":
@@ -96,6 +98,10 @@ type relay struct {
 }
 
 func (r *relay) Start(_ context.Context, _ component.Host) error {
+	if r.cfg.DSN == "" {
+		r.log.Info("no outbox is configured; set AUDITCOL_OUTBOX_DB to relay one")
+		return nil
+	}
 	db, err := sql.Open(r.cfg.Driver, r.cfg.DSN)
 	if err != nil {
 		return err

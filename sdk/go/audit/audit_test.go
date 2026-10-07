@@ -79,6 +79,9 @@ func samples(t *testing.T) []Draft {
 			return SampleMetric(SampleMetricParams{Core: core, Name: "latency_ms", Value: 12.5})
 		},
 		func() (Draft, error) {
+			return OrderPlaced(OrderPlacedParams{Core: core, OrderID: "ord-1", Amount: 42.5, Currency: "EUR"})
+		},
+		func() (Draft, error) {
 			amount := 12.5
 			return SampleAction(SampleActionParams{Core: core, Operation: "transfer", Amount: &amount})
 		},
