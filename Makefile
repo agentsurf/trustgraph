@@ -77,6 +77,7 @@ bundle: collector
 	rm dist/$(BUNDLE)/deploy/lab/selftest.sh
 	cp -R test/acceptance dist/$(BUNDLE)/test/
 	cp docs/audit-service-staged-delivery-v1.md dist/$(BUNDLE)/docs/
+	cp LICENSE dist/$(BUNDLE)/
 	cd dist/$(BUNDLE) && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS
 	tar -czf dist/$(BUNDLE).tar.gz -C dist $(BUNDLE)
 	cd dist && shasum -a 256 $(BUNDLE).tar.gz > $(BUNDLE).tar.gz.sha256

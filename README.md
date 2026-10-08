@@ -86,3 +86,7 @@ make bundle    # the lab bundle for outside testers, in dist/
 | 7 | Coverage, time, attestation pack | Done |
 | 8 | Effects, inferred edges, supersession | Done |
 | 9 | Retention, analytics, SIEM export, pages | Done |
+
+## License
+
+MIT. See `LICENSE`.

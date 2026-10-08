@@ -3,6 +3,7 @@ name = "trustgraph-audit"
 version = "0.0.0"
 description = "Thin audit SDK: builds classed events from the class registry"
 requires-python = ">=3.10"
+license = {text = "MIT"}
 
 [build-system]
 requires = ["setuptools>=68"]

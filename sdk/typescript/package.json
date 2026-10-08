@@ -4,6 +4,7 @@
   "description": "Thin audit SDK: builds classed events from the class registry",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "engines": { "node": ">=22.18" },
   "exports": { ".": "./src/index.ts" },
   "scripts": {
