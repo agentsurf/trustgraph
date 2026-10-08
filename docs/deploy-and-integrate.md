@@ -64,8 +64,17 @@ make build collector
 ```
 
 - It takes a few minutes the first time.
-- It ends with a line like `mkdir -p bin && cp collector/build/auditcol bin/auditcol`.
+- The first time, it ends with a line like `mkdir -p bin && cp collector/build/auditcol bin/auditcol`.
+- If the collector was built before and nothing has changed, it says ``make: Nothing to be done for `collector'.`` instead. That is fine: the program is already there.
 - The programs are now in `bin/`: `auditd`, `auditcol`, `audit-verify`, `audit-sample` and two build tools.
+
+Check that they are there:
+
+```sh
+ls bin/
+```
+
+You should see `audit-gen`, `audit-lint`, `audit-sample`, `audit-verify`, `auditcol` and `auditd`.
 
 ## 4. Choose where everything lives
 
