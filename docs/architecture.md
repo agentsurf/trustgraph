@@ -457,6 +457,25 @@ sequenceDiagram
 | `POST /v1/reidentify`, `/v1/reidentify/{id}/approve` | Decrypt one sensitive field; second-person approval |
 | `GET /ui/chain`, `/ui/coverage` | The same answers as HTML |
 
+### 10.3 The console
+
+`internal/ui` is a set of pages for people who do not use a terminal, served by the API role under `/console/`. `cmd/auditd/main.go` mounts it beside the API on the same listener.
+
+- **Server-rendered.** Go templates and one stylesheet, embedded in the binary. No script, no build step. The pages send a content security policy that allows nothing but their own stylesheet and forms.
+- **No new way to the data.** `Console.enter` runs on every page. It reads the access key from an HttpOnly, SameSite=Strict cookie, checks it, and then calls `api.Server.Authorize`, which is the same grant check and the same `audit.query` record an API read gets. If the record cannot be stored, the page shows nothing.
+- **Sign-in is a grant.** A person pastes the access key they were given. Only a key for the whole tenant is accepted, because the pages follow work across services.
+- **Plain words.** `plain.go` holds every sentence: `describe` for an event, `linkText` for an edge, `findingText` for a finding. Nothing else in the package words a record.
+- **Traces.** `traceList` groups a source's events by chain id, or shows a lone event as its own row. `trace` renders `chain.Query` in the order things happened, with gap nodes as dashed steps.
+- **The verified badge is a real check.** `api.Server.ExportEvents` builds a proof-carrying export of the trace's events and `verify.Export` checks it against the tenant's public key. It is the server checking itself; `audit-verify` remains the independent check.
+- **Changes need an operator grant** and go through the functions the command line uses: `retention.SetRule`, `access.Create` (viewer keys only), `access.Revoke`, `connect.Add`. Forms are refused when sent from another site (`sameOrigin`).
+
+| Page | Shows |
+| --- | --- |
+| `/console/` | Sources with their state, open findings as "Needs attention", traces of the selected source with search and filters. With no records yet, the first steps to take |
+| `/console/trace?event=` | One trace, step by step |
+| `/console/settings` | Sources, retention, who has access, alerts, sensitive fields |
+| `/console/signin` | Paste an access key |
+
 ### 10.1 The chain query
 
 `chain.Query` in `internal/chain/chain.go` is a breadth-first walk over edges, filtered as of a time.
@@ -657,5 +676,7 @@ These are properties of the code today.
 - **The columnar projection is a whole-file rewrite** per tenant (`columnar.Project`), checked against the index on six fixed queries. No columnar engine is wired in.
 - **The OCSF validator covers three classes** and the base event's required attributes, not the full schema.
 - **Thresholds are constants:** actor-and-time window (5 minutes), inferred-join starting confidences (0.95, 0.8), denial threshold (10), credential confidence (0.9).
-- **The pages take the grant as a query parameter.** It is stripped before the read is recorded, but it is still in the browser's address bar and history.
+- **The two older pages under `/ui/` take the grant as a query parameter.** It is stripped before the read is recorded, but it is still in the browser's address bar and history. The console under `/console/` uses a cookie instead.
+- **The console changes a few settings only:** retention periods, viewer keys, and connecting an app. Legal holds, running retention, operator keys, the coverage manifest and two-person fields are command-line only. Giving out or removing a key is not itself written to the evidence log.
+- **The console has no alert delivery.** Findings are shown on the page; nothing is emailed or pushed.
 - **One linker cursor.** Resolvers and linkers run in one pass over events in ingest order; a slow linker delays every other.

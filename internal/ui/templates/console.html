@@ -1,0 +1,172 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Audit</title><link rel="stylesheet" href="/console/static/console.css"></head><body>{{end}}
+
+{{define "top"}}<header class="top"><div>
+<span class="brand">Audit</span>
+<nav aria-label="Main">
+<a href="/console/"{{if eq .Tab "traces"}} class="on"{{end}}>Traces</a>
+<a href="/console/settings"{{if eq .Tab "settings"}} class="on"{{end}}>Settings</a>
+</nav>
+<div class="me"><span>{{.Tenant}} · signed in as {{.Me}}</span>
+<form method="post" action="/console/signout"><button type="submit">Sign out</button></form></div>
+</div></header>{{end}}
+
+{{define "signin"}}{{template "head" .}}
+<div class="signin">
+<h1>Audit console</h1>
+<p class="note">Paste the access key you were given. A key lets you look at one organisation's audit records for a limited time, and every page you open is itself recorded.</p>
+{{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+<form method="post" action="/console/signin" class="card pad">
+<label class="f">Access key
+<input type="password" name="key" autocomplete="off" required autofocus></label>
+<button type="submit" class="primary">Sign in</button>
+</form>
+<p class="note">No key? Ask whoever runs the audit service for one, or ask an administrator to add you under Settings › Who can see traces.</p>
+</div></body></html>{{end}}
+
+{{define "message"}}{{template "head" .}}{{if .Me}}{{template "top" .}}{{end}}
+<main class="narrow"><h1>{{.Title}}</h1><p>{{.Text}}</p>
+<p><a href="/console/">Back to traces</a>{{if not .Me}} · <a href="/console/signin">Sign in with another key</a>{{end}}</p></main></body></html>{{end}}
+
+{{define "firstrun"}}{{template "head" .}}{{template "top" .}}
+<main class="first">
+<div><h1>No traces yet for {{.Tenant}}</h1>
+<span class="note">Connect a source and its records will appear here within a minute.</span></div>
+<ol class="todo">
+<li><span class="n">1</span><div class="body">
+<b>Connect your sign-in provider</b>
+<span class="note">Shows who was given which permissions. No code needed.</span>
+{{if .Operator}}<a href="/console/settings#connect">Connect an app</a>{{else}}<span class="note">Ask an administrator to do this under Settings.</span>{{end}}
+</div></li>
+<li><span class="n">2</span><div class="body">
+<b>Add your services and agents</b>
+<span class="note">Your engineers add a few lines to each service. Send them this:</span>
+<pre>Organisation id:  {{.TenantID}}
+Guide:            docs/deploy-and-integrate.md, section 10
+Python:           audit = Emitter(tenant="{{.TenantID}}", source_id="my-service")</pre>
+</div></li>
+<li><span class="n">3</span><div class="body">
+<b>Choose who can see traces</b>
+<a href="/console/settings">Open settings</a>
+</div></li>
+</ol></main></body></html>{{end}}
+
+{{define "traces"}}{{template "head" .}}{{template "top" .}}
+<main>
+<aside class="card" aria-label="Sources">
+<h2>Services and apps</h2>
+{{range .Services}}<a href="/console/?service={{.ID}}"{{if .On}} class="on"{{end}}>
+<span><b>{{.ID}}</b><small{{if .Bad}} class="bad"{{end}}>{{.Kind}} · {{.Last}}</small></span>
+<span class="n">{{.Count}}</span></a>
+{{end}}
+</aside>
+<section class="list" aria-label="Traces">
+<div class="head">
+<div><h1>{{.Service.ID}}</h1><span class="sub">{{.Service.Kind}}{{if .Service.CannotSee}} · cannot see: {{.Service.CannotSee}}{{end}}</span></div>
+<form class="filters" method="get" action="/console/">
+<input type="hidden" name="service" value="{{.Service.ID}}">
+<label class="f">Search<input type="search" name="q" value="{{.Q}}" placeholder="Person, action or record"></label>
+<label class="f">Result<select name="result">{{range .Results}}<option{{if eq . $.Result}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label class="f">When<select name="when">{{range .Whens}}<option value="{{.Value}}"{{if eq .Value $.When}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+<button type="submit">Show</button>
+</form>
+</div>
+{{if .Attention}}<div class="attention" role="status"><b>Needs attention</b>
+{{range .Attention}}<span>{{.}}</span>{{end}}</div>{{end}}
+<div class="card">
+<div class="scroll"><table>
+<thead><tr><th>Time</th><th>On behalf of</th><th>What happened</th><th class="num">Steps</th><th>Result</th></tr></thead>
+<tbody>
+{{range .Traces}}<tr><td class="t">{{.Time}}</td><td>{{.User}}</td><td><a href="/console/trace?event={{.Event}}">{{.Summary}}</a></td><td class="num">{{.Steps}}</td><td><span class="tag {{.Result}}">{{.Result}}</span></td></tr>
+{{else}}<tr><td colspan="5" class="note">Nothing in this period matches. Try a longer period or clear the search.</td></tr>
+{{end}}
+</tbody></table></div>
+<div class="foot"><span>{{.Total}} {{if eq .Total 1}}trace{{else}}traces{{end}} · {{.WhenLabel}}</span>
+<span>{{if .Prev}}<a href="{{.Prev}}">Previous page</a>{{end}}{{if and .Prev .Next}} · {{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</span></div>
+</div>
+</section></main></body></html>{{end}}
+
+{{define "trace"}}{{template "head" .}}{{template "top" .}}
+<main class="narrow">
+<div><a href="/console/?service={{.Service}}" style="font-size:13px;text-decoration:none">{{.Service}} traces</a>
+<h1>{{.Heading}}</h1>
+<span class="sub">{{.Sub}}</span></div>
+<div class="badges">
+{{if eq .Verified "yes"}}<span class="badge ok">✓ Records match the signed log</span>
+{{else if eq .Verified "no"}}<span class="badge bad">These records do NOT match the signed log. Treat this as an incident.</span>
+{{else}}<span class="badge plain">Not checked against the signed log on this server</span>{{end}}
+{{if .Provisional}}<span class="badge warn">{{.Provisional}}</span>{{end}}
+{{if .Weakest}}<span class="badge plain">{{.Weakest}}</span>{{end}}
+</div>
+<ol class="steps">
+{{range .Steps}}<li>
+{{if .Link}}<div class="link {{.Strength}}"><i></i><span>{{.Link}}</span></div>{{end}}
+<div class="step{{if .Gap}} gap{{end}}">
+<div class="row"><span class="k">{{.Kind}}</span><span class="ttl">{{.Title}}</span><span class="tm">{{.Time}}</span></div>
+{{if .Detail}}<span class="d">{{.Detail}}</span>{{end}}
+{{if .Source}}<span class="src">{{.Source}}</span>{{end}}
+</div></li>
+{{end}}
+</ol>
+<details class="card"><summary>Show the raw records for technical review</summary><pre>{{.Raw}}</pre></details>
+<p class="note">To keep a copy, use your browser's Print and choose “Save as PDF”. The check above is made by this server; anyone can repeat it independently with the <code>audit-verify</code> tool and the organisation's public key.</p>
+</main></body></html>{{end}}
+
+{{define "settings"}}{{template "head" .}}{{template "top" .}}
+<main class="narrow">
+<h1>Settings for {{.Tenant}}</h1>
+{{if .Done}}<div class="done" role="status">{{.Done}}</div>{{end}}
+{{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+{{if .NewKey}}<section class="card pad"><h2>Access key for {{.NewKeyFor}}</h2>
+<span class="note">Copy this now and send it to them privately. It is shown once and cannot be recovered. It works until {{.NewKeyUntil}}.</span>
+<div class="key">{{.NewKey}}</div></section>{{end}}
+{{if not .Operator}}<p class="note">You can look at these settings. Changing them needs an administrator's key.</p>{{end}}
+
+<section class="card pad" id="connect"><h2>Services and apps</h2>
+{{range .Services}}<div class="rowline"><div class="grow"><b>{{.ID}}</b><span class="note{{if .Bad}} bad{{end}}">{{.Kind}} · {{.Status}}</span></div>
+<span class="w">{{.Count}} {{if eq .Count 1}}record{{else}}records{{end}}</span></div>
+{{else}}<span class="note">Nothing is connected yet.</span>{{end}}
+{{if .Operator}}<form method="post" action="/console/settings/connect" class="inline">
+<label class="f">Connect an app<select name="kind">{{range .Kinds}}<option value="{{.Kind}}">{{.Label}}</option>{{end}}</select></label>
+<label class="f">Name<input type="text" name="name" placeholder="okta" required pattern="[a-z0-9][a-z0-9._-]*"></label>
+<label class="f">Address of its audit log<input type="url" name="url" placeholder="https://…" required></label>
+<label class="f">Its access token, if it needs one<input type="password" name="token" autocomplete="off"></label>
+<button type="submit" class="primary">Connect</button></form>
+<span class="note">Services that send their own records are added by engineers; see the integration guide.</span>{{end}}
+</section>
+
+<section class="card pad"><h2>How long to keep records</h2>
+<div class="rowline"><div class="grow"><b>Permissions, approvals and decisions</b><span class="note">Kept in full. Never sampled, never removed.</span></div></div>
+{{range .Retention}}<div class="rowline"><div class="grow"><b>{{.Label}}</b><span class="note">{{.Note}}</span></div>
+{{if $.Operator}}<form method="post" action="/console/settings/retention" class="inline"><input type="hidden" name="class" value="{{.Class}}">
+<select name="keep" aria-label="Keep {{.Label}} for">{{range .Options}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+<button type="submit">Save</button></form>{{else}}<span class="w">{{.Current}}</span>{{end}}</div>{{end}}
+<span class="note">Records under a legal hold are kept regardless. Removing old records is a separate step an administrator runs; each removal leaves a signed note of what went.</span>
+</section>
+
+<section class="card pad"><h2>Who can see traces</h2>
+{{range .People}}<div class="rowline"><span class="grow"><b>{{.Name}}</b><span class="note">{{.Scope}}</span></span>
+<span class="w">{{.Role}}</span><span class="w{{if .Ended}} bad{{end}}">{{.Until}}</span>
+{{if and $.Operator .CanRevoke}}<form method="post" action="/console/settings/revoke"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">Remove</button></form>{{else}}<span class="btn-space"></span>{{end}}</div>{{end}}
+{{if .Operator}}<form method="post" action="/console/settings/people" class="inline">
+<label class="f">Add a person<input type="text" name="who" placeholder="name@company.example" required></label>
+<label class="f">For how long<select name="days"><option value="1">1 day</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+<button type="submit" class="primary">Create access key</button></form>{{end}}
+<span class="note">Access always ends on a date; nobody has permanent access. Every time someone opens a trace it is recorded. <a href="/console/?service=audit-api&amp;when=all">See who viewed what</a></span>
+</section>
+
+<section class="card pad"><h2>Alerts</h2>
+<span class="note">The service looks for these by itself and shows them under “Needs attention” on the Traces page:</span>
+<span>An agent has no owner, or its owner has left</span>
+<span>A service or app stops sending records</span>
+<span>Records were sent and never arrived</span>
+<span>A link in a trace was corrected after it had been viewed</span>
+{{if .Open}}<span class="note">{{.Open}} open right now.</span>{{end}}
+</section>
+
+<section class="card pad"><h2>Sensitive information</h2>
+<span class="note">These fields are encrypted before a record leaves the service that made it. They show as “[hidden]” here. Revealing one needs a separate permission, and is recorded.</span>
+{{range .Sensitive}}<div class="rowline"><span class="grow"><b>{{.Field}}</b><span class="note">in {{.Class}}</span></span><span class="w">{{if .TwoPerson}}needs two people{{else}}needs one person{{end}}</span></div>{{end}}
+</section>
+</main></body></html>{{end}}

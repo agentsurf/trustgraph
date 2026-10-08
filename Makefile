@@ -26,7 +26,9 @@ COLLECTOR_SOURCES := collector/builder.yaml go.mod $(shell find collector intern
 
 bin/auditcol: $(COLLECTOR_SOURCES)
 	go run go.opentelemetry.io/collector/cmd/builder@$(OCB_VERSION) --config collector/builder.yaml
-	mkdir -p bin && cp collector/build/auditcol bin/auditcol
+	@# Copied to a new file and moved into place: overwriting a binary that
+	@# has been run makes macOS refuse to start it again.
+	mkdir -p bin && cp collector/build/auditcol bin/auditcol.new && mv -f bin/auditcol.new bin/auditcol
 
 collector: bin/auditcol
 

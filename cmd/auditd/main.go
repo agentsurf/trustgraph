@@ -45,6 +45,7 @@ import (
 	"github.com/agentsurf/trustgraph/internal/redact"
 	"github.com/agentsurf/trustgraph/internal/retention"
 	"github.com/agentsurf/trustgraph/internal/seal"
+	"github.com/agentsurf/trustgraph/internal/ui"
 	"github.com/agentsurf/trustgraph/internal/view"
 )
 
@@ -384,13 +385,21 @@ func serve(ctx context.Context, role string, args []string, stderr io.Writer) er
 		}
 		// Evidence packs are signed with the tenant's key. An API that
 		// cannot reach the keys still serves every other read.
+		// The console: pages for people, served beside the API. It reaches
+		// the data only through the API's own grant check and record.
+		console := &ui.Console{API: srv, DB: database, Registry: reg}
 		if signer, err := cfg.OpenSigner(); err == nil {
 			srv.Signer = signer
+			console.PublicKey = signer.PublicKey
 		} else {
 			log.Warn("evidence packs cannot be signed by this process", "error", err)
 		}
-		httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-		log.Info("the read API is listening", "address", apiLn.Addr().String())
+		mux := http.NewServeMux()
+		mux.Handle("/console", console.Handler())
+		mux.Handle("/console/", console.Handler())
+		mux.Handle("/", srv.Handler())
+		httpSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		log.Info("the read API is listening", "address", apiLn.Addr().String(), "console", "http://"+apiLn.Addr().String()+"/console/")
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

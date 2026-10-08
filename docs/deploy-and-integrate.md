@@ -64,7 +64,7 @@ make build collector
 ```
 
 - It takes a few minutes the first time.
-- The first time, it ends with a line like `mkdir -p bin && cp collector/build/auditcol bin/auditcol`.
+- The first time, it ends with a line that copies `collector/build/auditcol` into `bin/`.
 - If the collector was built before and nothing has changed, it says ``make: Nothing to be done for `collector'.`` instead. That is fine: the program is already there.
 - The programs are now in `bin/`: `auditd`, `auditcol`, `audit-verify`, `audit-sample` and two build tools.
 
@@ -489,11 +489,22 @@ auditd coverage declare --tenant myco --source orders-python --arrives sdk \
 auditd coverage show --tenant myco
 ```
 
-**Look at it in a browser.** Open this address, which the command prints for you:
+**Look at it in a browser.** The service has a console built in, for people who do not use a terminal. Open the address below and paste the access key when asked:
 
 ```sh
-echo "$API/ui/coverage?token=$TOKEN"
+echo "Console:    $API/console/"
+echo "Access key: $TOKEN"
 ```
+
+- **Traces** lists what each service and connected app did, one row for each piece of work, in plain words. Click a row to see it step by step, with how sure each link is and whether the records match the signed log.
+- **Settings** shows what is connected, how long records are kept, who has access and which fields are hidden.
+- Your key lets you look. To change settings from the console, sign in with an administrator's key:
+
+```sh
+auditd grant create --tenant myco --grantee admin@myco.example --operator --reason "console administrator" --ttl 24h 2>/dev/null | sed -n 's/^token=//p'
+```
+
+Every page you open in the console is recorded in the log, like any other read.
 
 **Hand someone the evidence.** An export carries each event with a proof that it is in the signed log. Anyone can check it with the public key alone.
 

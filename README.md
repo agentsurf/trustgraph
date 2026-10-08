@@ -29,6 +29,8 @@ export TRUSTGRAPH_TENANT=<tenant_id> TRUSTGRAPH_TOKEN=<token>
 
 That posts straight to ingest. A real service uses an SDK, which hands each event to the local collector; see `collector/README.md`.
 
+**Prefer a browser?** The service has a console at `/console/` on the read API's address: traces by service in plain words, each trace step by step, and settings. Sign in with a read grant's token.
+
 **New here?** `docs/deploy-and-integrate.md` walks through deploying the service from nothing and auditing your own service, with working samples in `examples/`.
 
 For a guided run with both, a clean start and a teardown, use the lab in `deploy/lab/`: `preflight.sh`, `up.sh`, `seed.sh`, `smoke.sh`, `down.sh`.

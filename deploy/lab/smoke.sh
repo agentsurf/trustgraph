@@ -149,6 +149,14 @@ outbox_effect() {
 }
 step "a change committed with its outbox record arrives as an effect" "arrived as an effect" outbox_effect
 
+# The console: served by the same program, and it lets nobody in without a key.
+step "the console's sign-in page is served" "Audit console" curl --silent --max-time 5 "$API/console/signin"
+step "the console sends a visitor with no key to sign in" "303" curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "$API/console/"
+console_view() {
+  curl --silent --max-time 5 --cookie "tg_console=$TOKEN" "$API/console/" | grep -o 'signed in as [^<]*' | head -n 1
+}
+step "the console shows traces to someone with a key" "signed in as auditor@lab.example" console_view
+
 if [ "$failures" -gt 0 ]; then
   say "smoke: $failures failure(s). Do not start the human tests; run collect-logs.sh and report a deployment defect."
   exit 1
