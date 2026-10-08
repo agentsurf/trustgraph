@@ -8,6 +8,7 @@ This guide takes you from nothing to a running audit service with your own servi
 - A collector running beside it, which your services send events to.
 - A sample order service, in Python, Node or Go, that records every order before it places it.
 - Your own event class, defined by you and flowing end to end.
+- A console in the browser, for reading the audit trail without a terminal, and the access keys to sign in to it.
 - The commands to read the log back and to prove it has not been altered.
 
 **Time:** about 30 minutes. Most of it is the first build.
@@ -176,7 +177,7 @@ You should see `1`.
 
 ## 8. Give yourself a read grant
 
-Nobody can read the log without a grant, and a grant always expires. This one lasts a day.
+Nobody can read the log without a grant, and a grant always expires. Creating a grant prints a token, once. That token is the **access key**: it is what you send with an API request, and what you paste to sign in to the console (section 11.1). This one lasts a day.
 
 ```sh
 auditd grant create --tenant myco --grantee me@myco.example --ttl 24h > "$TG_HOME/grant.txt" 2>/dev/null
@@ -186,6 +187,8 @@ source "$TG_HOME/env.sh"
 ```
 
 When it expires, run the same three commands again after deleting the old `export TOKEN=` line from `env.sh`.
+
+The key is stored in `env.sh` as `TOKEN`. To see it again later: `source ~/trustgraph-home/env.sh; echo $TOKEN`.
 
 ## 9. Test the deployment with the built-in samples
 
@@ -511,9 +514,78 @@ You should see `"count":1`, `"permission":"orders:refund"`, `"source_id":"signin
 - **`attested` means the service did not see this happen.** It is what the other system's log says, and is exactly as trustworthy as that log. Events from your own services say `observed`.
 - **What kinds of app can be connected:** run `auditd connector kinds`. Each kind says what it brings in and what it cannot see.
 - **For a real system,** give its audit log's address in `--url` and its access token in `--token`. A connector reads a paged JSON feed; the format is described at the top of `internal/pack/feed/feed.go`.
-- **From the browser:** an administrator can do the same under Settings › Services and apps in the console (section 11).
+- **From the browser:** an administrator can do the same under Settings › Services and apps in the console (section 11.1).
 
 ## 11. Check on your audit trail
+
+### 11.1 The console
+
+The service has a console built in, for people who do not use a terminal. There is nothing extra to install or start: it is served by the audit service itself, on the same address as the read API.
+
+**Open it.** Print the address and your access key, open the address in a browser, and paste the key when asked.
+
+```sh
+echo "Console:    $API/console/"
+echo "Access key: $TOKEN"
+```
+
+With the settings in this guide the address is `http://127.0.0.1:4320/console/`.
+
+**What you will see**
+
+| Page | What it is for |
+| --- | --- |
+| Traces | On the left, everything that sends records: your services, AI agents and connected apps, each with when it was last heard from. On the right, what the selected one did, one row for each piece of work, in plain words. Search by person or action, and filter by result and period. A box headed "Needs attention" lists anything the service has found wrong by itself |
+| A trace | Click a row. The work is shown step by step in the order it happened. Between steps it says how sure the link is: "Linked for certain", or "Likely linked" with a percentage. A step that could not be recorded is drawn with a dashed border and says why. A green badge says the records match the signed log |
+| Settings | What is connected, how long records are kept, who has access and until when, what the service alerts on, and which fields are hidden |
+
+**The kinds of access key.** A key is always for one organisation and always ends on a date.
+
+| Kind | Lets the holder | How it is made |
+| --- | --- | --- |
+| Viewer | Look at traces and settings | `auditd grant create --tenant myco --grantee <who> --ttl <how long>`, or by an administrator in the console |
+| Administrator | Also change settings in the console: retention, viewer keys, connected apps | `auditd grant create` with `--operator --reason <why>` |
+| Limited to one service | Use the API for that service's records only. It cannot sign in to the console, which follows work across services | `auditd grant create` with `--source <service>` |
+
+The key you made in section 8 is a viewer key. Make yourself an administrator's key as well, and keep it in `env.sh` as `ADMIN_TOKEN`:
+
+```sh
+auditd grant create --tenant myco --grantee admin@myco.example --operator \
+  --reason "console administrator" --ttl 24h > "$TG_HOME/admin-grant.txt" 2>/dev/null
+echo "export ADMIN_TOKEN=$(sed -n 's/^token=//p' "$TG_HOME/admin-grant.txt")" >> "$TG_HOME/env.sh"
+chmod 600 "$TG_HOME/env.sh" "$TG_HOME/admin-grant.txt"
+source "$TG_HOME/env.sh"
+echo "Administrator key: $ADMIN_TOKEN"
+```
+
+To use it, click **Sign out** in the console and sign in again with this key. Settings then shows the forms for making changes.
+
+**Give someone else access.** There are two ways.
+
+- **From the console.** Signed in as an administrator, open Settings, find "Who can see traces", type the person's name or email address, choose how long, and click **Create access key**. The key is shown once on the page. Send it to them privately, with the console address. **Remove** beside a name withdraws that person's key at once.
+- **From the command line.** This prints a viewer key for a colleague that lasts a week:
+
+```sh
+auditd grant create --tenant myco --grantee colleague@myco.example --ttl 168h 2>/dev/null | sed -n 's/^token=//p'
+```
+
+**Things to know**
+
+- A key is shown once, when it is made. If it is lost, make a new one and remove the old.
+- The longest a key can last is 90 days. When it runs out, the console sends the person back to the sign-in page and says so.
+- Every page opened in the console is recorded in the log, as any other read is. Settings has a link, "See who viewed what".
+- The console works on this machine's address only, as set up here. To let others reach it, the read API's address must be reachable from their machines and should be behind HTTPS; see the production settings in section 12.
+
+Check from the terminal that the console is answering, and that your key is accepted:
+
+```sh
+curl -s -o /dev/null -w "sign-in page: %{http_code}\n" "$API/console/signin"
+curl -s --cookie "tg_console=$TOKEN" "$API/console/" | grep -o 'signed in as [^<]*' | head -n 1
+```
+
+You should see `sign-in page: 200` and `signed in as me@myco.example`.
+
+### 11.2 From the command line
 
 **Is anything missing?** Every event takes a number before it is sent, so a gap is visible.
 
@@ -539,22 +611,6 @@ auditd coverage declare --tenant myco --source orders-python --arrives sdk \
 auditd coverage show --tenant myco
 ```
 
-**Look at it in a browser.** The service has a console built in, for people who do not use a terminal. Open the address below and paste the access key when asked:
-
-```sh
-echo "Console:    $API/console/"
-echo "Access key: $TOKEN"
-```
-
-- **Traces** lists what each service and connected app did, one row for each piece of work, in plain words. Click a row to see it step by step, with how sure each link is and whether the records match the signed log.
-- **Settings** shows what is connected, how long records are kept, who has access and which fields are hidden.
-- Your key lets you look. To change settings from the console, sign in with an administrator's key:
-
-```sh
-auditd grant create --tenant myco --grantee admin@myco.example --operator --reason "console administrator" --ttl 24h 2>/dev/null | sed -n 's/^token=//p'
-```
-
-Every page you open in the console is recorded in the log, like any other read.
 
 **Hand someone the evidence.** An export carries each event with a proof that it is in the signed log. Anyone can check it with the public key alone.
 
@@ -650,6 +706,11 @@ chmod -R u+w ~/trustgraph-home && rm -rf ~/trustgraph-home
 | An event is refused with `is not a registered class` | The class is not in the registry the service and collector were built with | Section 10.7: add the class, `make gen && make build collector`, restart both |
 | An event is refused with a field name | A required field is missing or has the wrong type | The message names the field; fix the call |
 | A read answers `"reason":"expired"` | Your grant is older than its time limit | Section 8 |
+| The console says "That access key is not known" | The key was not copied whole, or belongs to another deployment | `echo $TOKEN` after `source ~/trustgraph-home/env.sh`, and paste all of it |
+| The console says "That access key has run out" | The key is past its end date | Make a new one: section 8 for a viewer key, section 11.1 for an administrator's |
+| The console says the key "covers only part of the records" | It was made with `--source` or `--class` | Make a key without those limits |
+| The browser cannot open the console | The audit service is not running, or you are on another machine | `curl -s $API/healthz` should print `ok`; section 12 to start it |
+| Settings shows no forms | You are signed in with a viewer key | Sign out, and sign in with the administrator's key |
 | A read answers `"reason":"no_grant"` | `$TOKEN` is empty | `source ~/trustgraph-home/env.sh` |
 | An event you sent is not in a read | It has not been sealed yet | Wait ten seconds and read again |
 | `audit-verify` reports a segment `has been altered` or `is missing` | A file in `data/evidence/` was changed or deleted | This is what the verifier is for. Treat it as an incident; the message names the file |
