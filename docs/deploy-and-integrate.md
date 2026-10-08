@@ -42,13 +42,13 @@ Three ideas explain most of what follows.
 | `make`, `git`, `curl` | `make --version` | |
 | Python 3.10 or later | `python3 --version` | For the Python sample. Nothing to install |
 | Node 22.18 or later | `node --version` | Only for the Node sample |
-| Ports 4318, 4319, 4320 and 18081 free | The command below | 18082 and 18083 too, for the Node and Go samples |
+| Ports 4318, 4319, 4320 and 18081 free | The command below | 18082 and 18083 too, for the Node and Go samples; 18090 for the stand-in app in section 10.11 |
 | Network access during the build | | The first build downloads Go modules |
 
 Check that the ports are free. This prints a line for any port that is taken:
 
 ```sh
-for port in 4318 4319 4320 18081 18082 18083; do
+for port in 4318 4319 4320 18081 18082 18083 18090; do
   (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && echo "port $port is in use"
 done; echo "port check done"
 ```
@@ -80,14 +80,17 @@ You should see `audit-gen`, `audit-lint`, `audit-sample`, `audit-verify`, `audit
 
 Everything the service stores goes in one directory. The settings go in one file, `env.sh`, which you load in any new terminal.
 
+The programs are copied there too. The running service then uses its own copy, and building again in the repository cannot disturb it.
+
 ```sh
 export TG_REPO="$PWD"
 export TG_HOME="$HOME/trustgraph-home"
-mkdir -p "$TG_HOME"
+mkdir -p "$TG_HOME/bin"
+cp "$TG_REPO"/bin/* "$TG_HOME/bin/"
 cat > "$TG_HOME/env.sh" <<EOF
 export TG_REPO="$TG_REPO"
 export TG_HOME="$TG_HOME"
-export PATH="$TG_REPO/bin:\$PATH"
+export PATH="$TG_HOME/bin:\$PATH"
 export TRUSTGRAPH_DATA_DIR="$TG_HOME/data"
 export TRUSTGRAPH_LISTEN=127.0.0.1:4319
 export TRUSTGRAPH_API_LISTEN=127.0.0.1:4320
@@ -214,6 +217,17 @@ audit-verify --tenant "$TRUSTGRAPH_TENANT"
 You should see a count of checkpoints, segments and events, and a last line `verification passed`. The deployment works.
 
 ## 10. Audit your own service
+
+There are four ways to get a system's actions into the audit log. Pick by what you can change and what you need to be able to prove.
+
+| Way in | You change | Can an action happen unrecorded? | Use it for | Section |
+| --- | --- | --- | --- | --- |
+| Connect an app | Nothing. You give the address of its audit log | Yes: you get what the app chose to log | Sign-in providers, SaaS apps, anything you cannot change | 10.11 |
+| A file of JSON lines | Your service appends a line per action | Yes: a bad or lost line is not noticed by the service | Existing services that already write a log | 10.10 |
+| The SDK | A few lines at each action | No, for classes marked fail-closed: the action waits for the record | Services you own. The normal choice | 10.1 to 10.9 |
+| An outbox table | Your service writes the record in the same database transaction as the change | No: both commit or neither does | Changes that must never be unrecorded, such as money movement | 10.10 |
+
+The sections below take the SDK first, because it is what most services use.
 
 ### 10.1 The pattern
 
@@ -355,12 +369,13 @@ audit-lint registry/
 
 You should see `registry/: 30 classes checked, ok`. If the file has a mistake, `audit-lint` names the file and what is wrong.
 
-The SDKs are generated from the registry, and the service and the collector carry the registry inside them. Regenerate and rebuild, then restart both.
+The SDKs are generated from the registry, and the service and the collector carry the registry inside them. Regenerate and rebuild, stop both, replace the service's copy of the programs, and start both again.
 
 ```sh
 make gen && make build collector
 kill "$(cat "$TG_HOME/auditd.pid")" "$(cat "$TG_HOME/collector.pid")"
 sleep 3
+rm -rf "$TG_HOME/bin" && mkdir -p "$TG_HOME/bin" && cp "$TG_REPO"/bin/* "$TG_HOME/bin/"
 nohup auditd all >> "$TG_HOME/auditd.log" 2>&1 &
 echo $! > "$TG_HOME/auditd.pid"
 ( source "$TG_HOME/collector.env"
@@ -377,7 +392,8 @@ PYTHONPATH=sdk/python python3 - <<'EOF'
 import os
 from trustgraph_audit import Emitter, Principal
 
-with Emitter(tenant=os.environ["TRUSTGRAPH_TENANT"], source_id="orders-python") as audit:
+with Emitter(tenant=os.environ["TRUSTGRAPH_TENANT"], source_id="orders-python",
+             endpoint=os.environ["TRUSTGRAPH_COLLECTOR"]) as audit:
     audit.order_cancelled(
         principal=[Principal("human", "alice@myco.example"), Principal("service", "orders-python")],
         outcome="succeeded", resource="order/ord-123", order_id="ord-123", reason="customer changed their mind",
@@ -463,6 +479,40 @@ curl -s -H "Authorization: Bearer $TOKEN" "$API/v1/events?class=record.effect" |
 
 You should see `transaction=committed`, then `"count":1` and `"emitter_instance":"outbox/demo-ledger"`. The table your service must keep is described at the top of `collector/receiver/auditoutbox/auditoutbox.go`, and `cmd/audit-sample/outbox.go` is a working example of writing to it.
 
+### 10.11 Connect an app, with no code
+
+Some systems you cannot change: a sign-in provider, a SaaS application. If the system has an audit log you can read over HTTPS, the service can pull it. You change nothing in that system.
+
+The repository includes a stand-in for such a system, so you can try this now. Start it; it serves an audit log from a file.
+
+```sh
+nohup audit-sample mock --listen 127.0.0.1:18090 --dir "$TG_HOME/mock" > "$TG_HOME/mock.log" 2>&1 &
+echo $! > "$TG_HOME/mock.pid"
+sleep 2
+auditd connector add --tenant myco --name signin-provider --kind idp-audit --url http://127.0.0.1:18090/idp/audit
+```
+
+You should see `connector=signin-provider`. Now something happens in that system: an administrator grants a permission. This writes a line to its audit log, as the real system would.
+
+```sh
+audit-sample record --dir "$TG_HOME/mock" --feed idp --type grant \
+  grant_id=g-1 subject=alice@myco.example permission=orders:refund standing=true actor=it-admin@myco.example
+```
+
+The service asks each connected app for new records every thirty seconds. Wait, then look.
+
+```sh
+sleep 45
+curl -s -H "Authorization: Bearer $TOKEN" "$API/v1/events?class=iam.grant" | tr ',' '\n' | grep -E '"count"|"source_class"|"source_id"|"permission"'
+```
+
+You should see `"count":1`, `"permission":"orders:refund"`, `"source_id":"signin-provider"` and `"source_class":"attested"`.
+
+- **`attested` means the service did not see this happen.** It is what the other system's log says, and is exactly as trustworthy as that log. Events from your own services say `observed`.
+- **What kinds of app can be connected:** run `auditd connector kinds`. Each kind says what it brings in and what it cannot see.
+- **For a real system,** give its audit log's address in `--url` and its access token in `--token`. A connector reads a paged JSON feed; the format is described at the top of `internal/pack/feed/feed.go`.
+- **From the browser:** an administrator can do the same under Settings › Services and apps in the console (section 11).
+
 ## 11. Check on your audit trail
 
 **Is anything missing?** Every event takes a number before it is sent, so a gap is visible.
@@ -526,7 +576,7 @@ audit-verify --tenant "$TRUSTGRAPH_TENANT" | tail -n 1
 **Stop everything.** Stop your services first, then the collector, then the audit service.
 
 ```sh
-for name in orders-python orders-node orders-go collector auditd; do
+for name in orders-python orders-node orders-go mock collector auditd; do
   [ -f "$TG_HOME/$name.pid" ] && kill "$(cat "$TG_HOME/$name.pid")" 2>/dev/null
 done
 sleep 3
@@ -591,6 +641,9 @@ chmod -R u+w ~/trustgraph-home && rm -rf ~/trustgraph-home
 | `curl` to `/healthz` prints nothing | `auditd` is not running, or a port is taken | `tail "$TG_HOME/auditd.log"`. If it says `cannot listen`, change the port in `env.sh` and in `collector.env` |
 | A sample service does not answer | Its port is taken, or it stopped | Read its log in `$TG_HOME`. To use another port, start it with `ORDERS_PORT=<port>` in front of the command |
 | `command not found: auditd` | `env.sh` is not loaded | `source ~/trustgraph-home/env.sh` |
+| A program prints `Killed: 9` as soon as it starts (macOS) | Its file was overwritten in place after it had been run | Replace the copy: `rm -rf "$TG_HOME/bin" && mkdir -p "$TG_HOME/bin" && cp "$TG_REPO"/bin/* "$TG_HOME/bin/"` |
+| The service stopped by itself after you ran `make` | It was running from the repository's `bin/`, which the build replaced | Run it from `$TG_HOME/bin` as section 4 sets up, then start it again as in section 12 |
+| A connected app shows no records | Its address or token is wrong, or it has nothing new | `grep connector "$TG_HOME/auditd.log"` shows the reason once; `auditd connector list` shows how far it has read |
 | `source: no such file or directory: .../trustgraph-home/env.sh` | Section 4 has not been run yet | Run the first block of section 4 from the repository root |
 | `audit-sample emit` says the action did NOT run | The collector is not running | `tail "$TG_HOME/collector.log"`, then start it as in section 7 |
 | The collector log repeats `401` or `not enrolled` | The service has not yet loaded the collector's credential, or the token is wrong | Wait fifteen seconds. If it persists, repeat section 7 with a new emitter name |
