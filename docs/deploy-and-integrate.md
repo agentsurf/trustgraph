@@ -98,7 +98,15 @@ EOF
 source "$TG_HOME/env.sh"
 ```
 
-If you open a new terminal later, run `source ~/trustgraph-home/env.sh` first.
+Check that it worked:
+
+```sh
+which auditd
+```
+
+You should see a path ending in `bin/auditd`.
+
+**Later, not now:** the block above has already loaded the settings into this terminal. Only when you open a *new* terminal do you need `source ~/trustgraph-home/env.sh`, and that file exists only once you have run the block above.
 
 ## 5. Create your tenant
 
@@ -572,6 +580,7 @@ chmod -R u+w ~/trustgraph-home && rm -rf ~/trustgraph-home
 | `curl` to `/healthz` prints nothing | `auditd` is not running, or a port is taken | `tail "$TG_HOME/auditd.log"`. If it says `cannot listen`, change the port in `env.sh` and in `collector.env` |
 | A sample service does not answer | Its port is taken, or it stopped | Read its log in `$TG_HOME`. To use another port, start it with `ORDERS_PORT=<port>` in front of the command |
 | `command not found: auditd` | `env.sh` is not loaded | `source ~/trustgraph-home/env.sh` |
+| `source: no such file or directory: .../trustgraph-home/env.sh` | Section 4 has not been run yet | Run the first block of section 4 from the repository root |
 | `audit-sample emit` says the action did NOT run | The collector is not running | `tail "$TG_HOME/collector.log"`, then start it as in section 7 |
 | The collector log repeats `401` or `not enrolled` | The service has not yet loaded the collector's credential, or the token is wrong | Wait fifteen seconds. If it persists, repeat section 7 with a new emitter name |
 | An event is refused with `is not a registered class` | The class is not in the registry the service and collector were built with | Section 10.7: add the class, `make gen && make build collector`, restart both |
