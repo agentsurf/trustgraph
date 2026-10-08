@@ -7,6 +7,8 @@ The governing documents are in `docs/`:
 - `audit-service-design-v1.md`: the design. The implementation must not drift from it.
 - `audit-service-implementation-v1.md`: stack, layout, contracts and milestones.
 - `audit-service-staged-delivery-v1.md`: what each stage delivers and how it is tested.
+- `architecture.md`: the service as built, written from the code: what runs, where data lives, the critical flows with diagrams, and code walkthroughs.
+- `deploy-and-integrate.md`: deploy from nothing and audit your own service.
 
 Work is delivered in stages 0 to 9, one pull request per stage.
 
